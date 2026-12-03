@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">DigiKhata</string>
+    <string name="CodemagicPatchDeploymentKey" translatable="false">dep_0a9bbb1829b94e799f603ee3aebdce48</string>
+    <string name="CodemagicPatchApiUrl" translatable="false">https://magicupdate.appstack.live</string>
+    <string name="CodemagicPatchDownloadBaseUrl" translatable="false">https://magicupdate-storage.appstack.live/magicbucket</string>
+</resources>

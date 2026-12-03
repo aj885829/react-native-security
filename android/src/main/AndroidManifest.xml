@@ -1,0 +1,121 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <queries>
+        <!-- ================================================= -->
+        <!-- 1. REMOTE ACCESS & SCREEN SHARING                  -->
+        <!-- ================================================= -->
+
+        <!-- AnyDesk -->
+        <package android:name="com.anydesk.anydeskandroid" />
+        <package android:name="com.anydesk.adcontrol.ad1" />
+
+        <!-- TeamViewer -->
+        <package android:name="com.teamviewer.teamviewer.market.mobile" />
+        <package android:name="com.teamviewer.host.market" />
+        <package android:name="com.teamviewer.quicksupport.market" />
+        <package android:name="com.teamviewer.quicksupport.market.samsung" />
+        <package android:name="com.teamviewer.quicksupport.market.huawei" />
+
+        <!-- RustDesk -->
+        <package android:name="com.carriez.flutter_hbb" />
+        <package android:name="com.carusto.rustdesk" />
+
+        <!-- AirDroid -->
+        <package android:name="com.sand.airdroid" />
+        <package android:name="com.sand.airmirror" />
+
+        <!-- Splashtop -->
+        <package android:name="com.splashtop.sos" />
+        <package android:name="com.splashtop.remote.pad.v2" />
+        <package android:name="com.splashtop.remote" />
+        <package android:name="com.splashtop.remote.pad" />
+
+        <!-- LogMeIn -->
+        <package android:name="com.logmein.joinme" />
+        <package android:name="com.logmein.ignite" />
+
+        <!-- VNC -->
+        <package android:name="com.realvnc.viewer.android" />
+        <package android:name="com.iiordanov.freebVNC" />
+
+        <!-- Other Remote Support -->
+        <package android:name="com.remoteutilities.viewer" />
+        <package android:name="com.zoho.assist" />
+        <package android:name="com.zoho.assist.agent" />
+        <package android:name="com.bomgar.android.bomgarclient" />
+        <package android:name="org.remotedroid.client" />
+
+        <!-- Additional Remote Desktop -->
+        <package android:name="com.google.chromeremotedesktop" />
+        <package android:name="com.microsoft.rdc.androidx" />
+        <package android:name="com.idrive.remote.desktop" />
+
+
+        <!-- ================================================= -->
+        <!-- 2. ROOT MANAGEMENT & ROOT CLOAKING                 -->
+        <!-- ================================================= -->
+
+        <!-- Superuser / SuperSU -->
+        <package android:name="com.noshufou.android.su" />
+        <package android:name="com.noshufou.android.su.elite" />
+        <package android:name="eu.chainfire.supersu" />
+        <package android:name="com.koushikdutta.superuser" />
+        <package android:name="com.thirdparty.superuser" />
+        <package android:name="com.yellowes.su" />
+
+        <!-- Magisk -->
+        <package android:name="com.topjohnwu.magisk" />
+        <package android:name="io.github.vvb2060.magisk" />
+
+        <!-- Other Root Tools -->
+        <package android:name="com.kingroot.kinguser" />
+        <package android:name="com.kingo.root" />
+        <package android:name="com.smedialink.oneclickroot" />
+        <package android:name="com.zhiqupk.root.global" />
+        <package android:name="com.alephzain.framaroot" />
+        <package android:name="com.koushikdutta.rommanager" />
+        <package android:name="com.dimonvideo.luckypatcher" />
+        <package android:name="com.chelpus.lackypatch" />
+        <package android:name="com.ramdroid.appquarantine" />
+
+        <!-- Root Cloaking -->
+        <package android:name="com.devadvance.rootcloak" />
+        <package android:name="com.devadvance.rootcloakplus" />
+
+        <!-- Xposed / LSPosed -->
+        <package android:name="de.robv.android.xposed.installer" />
+        <package android:name="org.meowcat.edxposed.manager" />
+        <package android:name="org.lsposed.manager" />
+
+
+        <!-- ================================================= -->
+        <!-- 3. SMS & NOTIFICATION FORWARDING                   -->
+        <!-- ================================================= -->
+
+        <package android:name="com.frzinapps.smsforward" />
+        <package android:name="com.ssj.forwarder.base" />
+        <package android:name="com.gawk.smsforwarder" />
+
+
+        <!-- ================================================= -->
+        <!-- 4. AUTO CLICKERS & AUTOMATION                      -->
+        <!-- ================================================= -->
+
+        <package android:name="com.autoclick.quicktap.automatic.swipe.touching" />
+        <package android:name="com.tapassistant.autoclicker" />
+        <package android:name="com.smewritings.autoswiper" />
+        <package android:name="com.ghhan.gclicker" />
+        <package android:name="com.auto.click.autoclick.autoclicker" />
+        <package android:name="com.autoclicker" />
+        <package android:name="com.autotouch.app" />
+        <package android:name="com.dylan.dalle3.pro" />
+
+        <!-- ================================================= -->
+        <!-- 5. SETTINGS & DEVELOPER OPTIONS VISIBILITY         -->
+        <!-- ================================================= -->
+        <package android:name="com.android.settings" />
+        <intent>
+            <action android:name="android.settings.APPLICATION_DEVELOPMENT_SETTINGS" />
+        </intent>
+    </queries>
+</manifest>

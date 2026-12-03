@@ -1,0 +1,86 @@
+{
+  "name": "react-native-security-shield",
+  "version": "1.1.6",
+  "description": "Enterprise-grade, zero-bypass security suite for React Native apps: root/jailbreak, Frida/Xposed memory hooking, anti-debug, integrity verification, SSL pinning, and tapjacking protection.",
+  "main": "lib/commonjs/index.js",
+  "module": "lib/module/index.js",
+  "react-native": "src/index.ts",
+  "types": "lib/typescript/index.d.ts",
+  "typings": "lib/typescript/index.d.ts",
+  "source": "src/index.ts",
+  "bin": {
+    "security-shield": "scripts/cli.js",
+    "react-native-security-shield": "scripts/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./lib/typescript/index.d.ts",
+      "react-native": "./src/index.ts",
+      "import": "./lib/module/index.js",
+      "require": "./lib/commonjs/index.js",
+      "default": "./lib/commonjs/index.js"
+    },
+    "./babel": "./babel.js",
+    "./babel-plugin": "./babel-plugin.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "lib",
+    "android",
+    "ios",
+    "scripts",
+    "babel.js",
+    "babel-plugin.js",
+    "security.config.template.json",
+    "*.podspec",
+    "react-native.config.js",
+    "README.md",
+    "LICENSE",
+    "!example",
+    "!**/__tests__",
+    "!android/build",
+    "!android/.cxx"
+  ],
+  "author": "react-native-security-shield contributors",
+  "license": "MIT",
+  "homepage": "https://github.com/aj885829/react-native-security#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/aj885829/react-native-security.git"
+  },
+  "keywords": [
+    "react-native",
+    "security",
+    "root-detection",
+    "jailbreak-detection",
+    "frida-detection",
+    "anti-tamper",
+    "anti-debugging",
+    "ssl-pinning",
+    "tapjacking-protection",
+    "owasp-masvs",
+    "app-guard"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && tsc -p tsconfig.cjs.json",
+    "prepare": "npm run build",
+    "pack:tgz": "npm run build && npm pack",
+    "postinstall": "node scripts/postinstall.js",
+    "preuninstall": "node scripts/preuninstall.js",
+    "uninstall": "node scripts/preuninstall.js"
+  },
+  "peerDependencies": {
+    "react": ">=18.0.0",
+    "react-native": ">=0.70.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.0",
+    "react": "19.2.3",
+    "react-native": "0.87.1",
+    "typescript": "^5.3.3"
+  }
+}

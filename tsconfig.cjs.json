@@ -1,0 +1,31 @@
+{
+  "compilerOptions": {
+    "target": "es2020",
+    "module": "commonjs",
+    "lib": [
+      "es2021"
+    ],
+    "allowJs": true,
+    "jsx": "react-native",
+    "declaration": false,
+    "outDir": "lib/commonjs",
+    "strict": true,
+    "moduleResolution": "node",
+    "allowSyntheticDefaultImports": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true
+  },
+  "include": [
+    "src/declarations.d.ts",
+    "src/security/**/*",
+    "src/index.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "android",
+    "ios",
+    "example",
+    "src/screens"
+  ]
+}

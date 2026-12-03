@@ -1,0 +1,14 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": "..",
+    "paths": {
+      "react-native-security-shield": ["./src/index.ts"]
+    }
+  },
+  "include": [
+    "**/*",
+    "../src/**/*"
+  ]
+}
+

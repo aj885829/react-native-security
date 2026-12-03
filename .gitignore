@@ -1,0 +1,52 @@
+# Dependencies & package manager caches
+node_modules
+node_modules/
+example/node_modules
+example/node_modules/
+.npm-cache/
+tmp-cache/
+
+# Compiled TypeScript build output (generated via `npm run build` / `prepare`)
+lib/
+
+# Package tarballs (generate locally via `npm pack` or attach to GitHub Releases)
+*.tgz
+
+# Android / Gradle / Native C++ build outputs
+.gradle/
+.gradle_home/
+build/
+.cxx/
+android/build/
+android/.cxx/
+android/.gradle/
+example/android/.gradle/
+example/android/build/
+example/android/app/build/
+example/android/app/.cxx/
+example/android/app/src/main/assets/index.android.bundle
+example/android/gradle/wrapper/*.zip
+*.apk
+*.aab
+*.ap_
+*.dex
+*.keystore
+!android/app/debug.keystore
+local.properties
+
+# iOS / Xcode build outputs
+ios/Pods/
+ios/build/
+example/ios/Pods/
+example/ios/build/
+*.xcuserdata
+*.xcworkspace/xcuserdata/
+
+# IDE, OS & local debug artifacts
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
+current_screen.png
+props.txt

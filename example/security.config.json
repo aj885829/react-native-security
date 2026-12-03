@@ -1,0 +1,26 @@
+{
+  "enabledChecks": {
+    "rootJailbreak": true,
+    "frida": true,
+    "emulator": true,
+    "debugger": true,
+    "tapjacking": true,
+    "integrity": true,
+    "screenProtection": true,
+    "usbDebugging": true,
+    "developerMode": true,
+    "sslPinning": true,
+    "vpn": true,
+    "remoteAccess": true
+  },
+  "actions": {
+    "autoEnableScreenProtection": true,
+    "autoEnableTapjackingProtection": true,
+    "exitOnCritical": true,
+    "killGracePeriodMs": 1000
+  },
+  "periodicCheck": {
+    "enabled": true,
+    "intervalMs": 15000
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "ReactNativeSecurityExample",
+  "version": "0.0.1",
+  "private": true,
+  "scripts": {
+    "android": "react-native run-android",
+    "ios": "react-native run-ios",
+    "start": "react-native start",
+    "uninstall:security": "node -e \"try{require('fs').unlinkSync('security.config.json')}catch(e){};try{const p='package.json',j=JSON.parse(require('fs').readFileSync(p,'utf8'));delete j.scripts['uninstall:security'];require('fs').writeFileSync(p,JSON.stringify(j,null,2)+'\\n')}catch(e){}\" && npm uninstall react-native-security-shield"
+  },
+  "dependencies": {
+    "react": "19.2.3",
+    "react-native": "0.87.1",
+    "react-native-safe-area-context": "^5.11.0",
+    "react-native-security-shield": "file:.."
+  }
+}
