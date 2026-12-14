@@ -46,10 +46,11 @@ public class DebuggerDetection {
         var ports = [mach_port_t](repeating: 0, count: Int(EXC_TYPES_COUNT))
         var behaviors = [exception_behavior_t](repeating: 0, count: Int(EXC_TYPES_COUNT))
         var flavors = [thread_state_flavor_t](repeating: 0, count: Int(EXC_TYPES_COUNT))
+        let exceptionMask: exception_mask_t = 0x3F
 
         let kr = task_get_exception_ports(
             mach_task_self_,
-            EXC_MASK_ALL,
+            exceptionMask,
             &masks,
             &count,
             &ports,
@@ -59,7 +60,7 @@ public class DebuggerDetection {
 
         if kr == KERN_SUCCESS {
             for i in 0..<Int(count) {
-                if ports[i] != 0 && (masks[i] & EXC_MASK_BREAKPOINT) != 0 {
+                if ports[i] != 0 && (masks[i] & exception_mask_t(EXC_MASK_BREAKPOINT)) != 0 {
                     return true
                 }
             }

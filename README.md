@@ -39,6 +39,26 @@ yarn add react-native-security-shield
 pnpm add react-native-security-shield
 ```
 
+### Automatic Zero-Manual Integration (On Install)
+When installed via `npm install`, `yarn add`, or `pnpm add`, `postinstall` automatically checks what is already configured and applies missing protections idempotently:
+* **`security.config.json`**: Created or synced with latest checks (preserving custom rules).
+* **`babel.config.js`**: Adds `'react-native-security-shield/babel'` (kept before `react-native-reanimated/plugin`) if not already present.
+* **`android/app/proguard-rules.pro`**: Includes `android/proguard-hardened.pro` (skipped safely if a custom `-repackageclasses` rule is already configured).
+* **`android/app/build.gradle` / `.kts`**: Enables `enableProguardInReleaseBuilds = true` / `minifyEnabled true` if currently `false`.
+* **Root App Check**: Checks `App.tsx` / `App.js` / `index.js` and reports whether `<AppGuard>` is already wired.
+
+Run anytime to inspect or re-apply:
+```bash
+# Audit what is already configured vs missing (read-only)
+npx security-shield check
+
+# Apply missing config, Babel, ProGuard, and R8 setup automatically
+npx security-shield init
+
+# Cleanly revert auto-integration and uninstall
+npx security-shield uninstall
+```
+
 ### iOS Setup
 Navigate to your `ios` directory and install CocoaPods:
 ```bash
@@ -154,8 +174,8 @@ const integrity = await Security.checkIntegrity({
 // Check Hardware Virtualization / Emulators
 const emu = await Security.checkEmulator();
 
-// Check Screen Overlay / Tapjacking Protection (Android)
-const tap = await Security.checkTapjacking();
+// Enable silent OS-level Tapjacking Protection (Android)
+await Security.enableTapjackingProtection(true);
 
 // Check USB Debugging & Developer Options (Android)
 const usb = await Security.checkUsbDebugging();
@@ -215,7 +235,7 @@ const subscription = Security.addScreenCaptureListener((isCaptured) => {
 | **Tampering & MITM** | Public key SPKI SHA-256 validation | SecTrustEvaluate TLS SPKI verification | `CRITICAL` |
 | **Anti-Debugging** | `/proc/self/status` TracerPid, ptrace self-attach | `sysctl` `P_TRACED`, `PT_DENY_ATTACH` | `HIGH` |
 | **Integrity** | Signing cert SHA-256 & installer package validation | Bundle ID, embedded.mobileprovision, FairPlay DRM | `HIGH` / `CRITICAL` |
-| **Tapjacking** | `filterTouchesWhenObscured` view touch filtering | N/A (iOS handles overlay touch isolation natively) | `HIGH` |
+| **Tapjacking** | `setHideOverlayWindows(true)` & `filterTouchesWhenObscured` (silent OS defense) | N/A (iOS handles overlay touch isolation natively) | `Silent Block` |
 | **Emulators** | Build properties, QEMU drivers, hardware virtualization | Simulator architecture check (`TARGET_OS_SIMULATOR`) | `MEDIUM` |
 | **USB Debugging** | ADB state, Settings.Global developer options | N/A | `LOW / Advisory` |
 
@@ -271,6 +291,31 @@ module.exports = {
 * **No Plaintext URLs/Routes in Bytecode**: Encodes URLs (`https://...`, `http://...`, `wss://...`, `ws://...`), API routes (`/api/...`, `/customers/...`, `v1/...`), and matching template literals using inline `String.fromCharCode` XOR decoding.
 * **Runtime-Safe**: Skips `node_modules`, imports/exports, `Object.defineProperty`, TypeScript type literals, tagged templates, and static asset paths.
 * **Zero Code Modification**: Existing API client/endpoint files remain unchanged.
+
+---
+
+## 🛡️ Hardened Android R8 / ProGuard Obfuscation (Flatten Classes to `a.a`, `a.b`, `a.c`)
+
+By default, Android R8 leaves package directories readable unless `-repackageclasses` and source-file renaming are configured in your app's release build. This package ships a production-safe R8 hardening profile at `android/proguard-hardened.pro`.
+
+1. Enable R8 shrinking & obfuscation and include `proguard-hardened.pro` in your app's `android/app/build.gradle`:
+```groovy
+android {
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"),
+                          "proguard-rules.pro",
+                          "../../node_modules/react-native-security-shield/android/proguard-hardened.pro"
+        }
+    }
+}
+```
+2. Rebuild with cache reset (`npx react-native start --reset-cache && cd android && ./gradlew clean assembleRelease`).
+   * All non-kept app, library, and security classes are repackaged into `a.a`, `a.b`, `a.c`, ...
+   * Original `.kt` / `.java` filenames are masked (`-renamesourcefileattribute a`), and `Log.v/d/i/w` calls are stripped from release DEX.
+   * For JS function/file names inside Hermes (`index.android.bundle`), combine `'react-native-security-shield/babel'` with a Metro JS obfuscator (e.g. `obfuscator-io-metro-plugin`).
 
 ---
 

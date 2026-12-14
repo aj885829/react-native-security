@@ -48,7 +48,11 @@ public class SecurityModule: RCTEventEmitter {
             "isCompromised": result.isJailbroken,
             "isRootedOrJailbroken": result.isJailbroken,
             "threatLevel": result.isJailbroken ? "CRITICAL" : "NONE",
-            "indicators": result.indicators
+            "indicators": result.indicators,
+            "scanStatus": "SUCCESS",
+            "scanSuccessful": true,
+            "failedChecks": [String](),
+            "isIndeterminate": false
         ]
         resolve(response)
     }
@@ -60,7 +64,11 @@ public class SecurityModule: RCTEventEmitter {
             "isCompromised": result.isFridaDetected,
             "isFridaDetected": result.isFridaDetected,
             "threatLevel": result.isFridaDetected ? "CRITICAL" : "NONE",
-            "indicators": result.indicators
+            "indicators": result.indicators,
+            "scanStatus": "SUCCESS",
+            "scanSuccessful": true,
+            "failedChecks": [String](),
+            "isIndeterminate": false
         ]
         resolve(response)
     }
@@ -71,8 +79,13 @@ public class SecurityModule: RCTEventEmitter {
         let response: [String: Any] = [
             "isCompromised": result.isDebuggerAttached,
             "isDebuggerAttached": result.isDebuggerAttached,
+            "isWaitingForDebugger": false,
             "threatLevel": result.isDebuggerAttached ? "HIGH" : "NONE",
-            "indicators": result.indicators
+            "indicators": result.indicators,
+            "scanStatus": "SUCCESS",
+            "scanSuccessful": true,
+            "failedChecks": [String](),
+            "isIndeterminate": false
         ]
         resolve(response)
     }
@@ -96,7 +109,11 @@ public class SecurityModule: RCTEventEmitter {
             "bundleIdentifier": result.bundleIdentifier,
             "threatLevel": !result.isValid ? "CRITICAL" : "NONE",
             "violations": result.violations,
-            "indicators": result.violations
+            "indicators": result.violations,
+            "scanStatus": "SUCCESS",
+            "scanSuccessful": true,
+            "failedChecks": [String](),
+            "isIndeterminate": false
         ]
         resolve(response)
     }
@@ -133,11 +150,16 @@ public class SecurityModule: RCTEventEmitter {
         }
 
         let response: [String: Any] = [
-            "isCompromised": isSim,
+            "isCompromised": false,
+            "isEnvironmentRisk": isSim,
             "isEmulator": isSim,
             "confidenceScore": score,
             "threatLevel": isSim ? "MEDIUM" : "NONE",
-            "indicators": indicators
+            "indicators": indicators,
+            "scanStatus": "SUCCESS",
+            "scanSuccessful": true,
+            "failedChecks": [String](),
+            "isIndeterminate": false
         ]
         resolve(response)
     }
@@ -170,14 +192,20 @@ public class SecurityModule: RCTEventEmitter {
         rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
         SslPinning.shared.verifyPinning(hostname: hostname, pins: pins) { result in
+            let isThreat = !result.isPinValid && !result.isIndeterminate
             let response: [String: Any] = [
                 "isPinValid": result.isPinValid,
-                "isCompromised": !result.isPinValid,
+                "isCompromised": isThreat,
+                "isNetworkRisk": isThreat,
                 "hostname": result.hostname,
                 "matchedPin": result.matchedPin ?? "",
                 "serverPins": result.serverPins,
-                "threatLevel": result.isPinValid ? "NONE" : "CRITICAL",
-                "indicators": result.indicators
+                "threatLevel": isThreat ? "CRITICAL" : "NONE",
+                "indicators": result.indicators,
+                "scanStatus": result.isIndeterminate ? "FAILED" : "SUCCESS",
+                "scanSuccessful": !result.isIndeterminate,
+                "failedChecks": result.failedChecks,
+                "isIndeterminate": result.isIndeterminate
             ]
             resolve(response)
         }
@@ -196,8 +224,10 @@ public class SecurityModule: RCTEventEmitter {
     @objc(checkVpn:rejecter:)
     public func checkVpn(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
         let result = VpnDetection.checkVpn()
+        let hasNetworkRisk = result.isVpnActive || result.isProxyActive || result.isSecureConnectionBlocked || result.isCaptivePortal
         let response: [String: Any] = [
             "isCompromised": false,
+            "isNetworkRisk": hasNetworkRisk,
             "isVpnActive": result.isVpnActive,
             "vpnInterface": result.vpnInterface ?? "",
             "isProxyActive": result.isProxyActive,
@@ -205,8 +235,10 @@ public class SecurityModule: RCTEventEmitter {
             "isCaptivePortal": result.isCaptivePortal,
             "isSecureConnectionBlocked": result.isSecureConnectionBlocked,
             "threatLevel": (result.isVpnActive || result.isProxyActive) ? "LOW" : "NONE",
+            "scanStatus": result.scanSuccessful ? "SUCCESS" : "FAILED",
             "scanSuccessful": result.scanSuccessful,
             "failedChecks": result.failedChecks,
+            "isIndeterminate": !result.scanSuccessful,
             "indicators": result.indicators
         ]
         resolve(response)
@@ -216,12 +248,17 @@ public class SecurityModule: RCTEventEmitter {
     public func checkRemoteAccess(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
         let result = RemoteAccessDetection.checkRemoteAccess()
         let response: [String: Any] = [
-            "isCompromised": result.isRemoteAccessDetected,
+            "isCompromised": false,
+            "isRuntimeRisk": result.isRemoteAccessDetected,
             "isRemoteAccessDetected": result.isRemoteAccessDetected,
             "isScreenSharing": result.isScreenSharing,
             "activePackages": result.activePackages,
             "threatLevel": result.isRemoteAccessDetected ? "CRITICAL" : "NONE",
-            "indicators": result.indicators
+            "indicators": result.indicators,
+            "scanStatus": "SUCCESS",
+            "scanSuccessful": true,
+            "failedChecks": [String](),
+            "isIndeterminate": false
         ]
         resolve(response)
     }
@@ -230,10 +267,13 @@ public class SecurityModule: RCTEventEmitter {
     public func checkNativeSecurity(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
         let response: [String: Any] = [
             "isCompromised": false,
+            "scanStatus": "SUCCESS",
             "scanSuccessful": true,
+            "failedChecks": [String](),
+            "isIndeterminate": false,
             "threatMask": 0,
             "threatLevel": "NONE",
-            "indicators": []
+            "indicators": [String]()
         ]
         resolve(response)
     }

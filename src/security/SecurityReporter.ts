@@ -8,7 +8,55 @@ import {
   SecurityThreat,
   SecurityDetectionSummary,
   SecurityConfigOptions,
+  SecurityCheckCategory,
+  ThreatLevel,
 } from './SecurityTypes';
+import { THREAT_LEVEL_WEIGHT } from './SecurityConfig';
+
+export interface ThreatTypeReportPayload {
+  mobile_number: string;
+  threat_type: string[];
+}
+
+const CATEGORY_TAG_MAP: Record<SecurityCheckCategory, (threat: SecurityThreat, platform: string) => string> = {
+  [SecurityCheckCategory.ROOT_JAILBREAK]: (_t, platform) => (platform === 'ios' ? 'JAILBREAK' : 'ROOT'),
+  [SecurityCheckCategory.FRIDA_HOOKING]: () => 'FRIDA',
+  [SecurityCheckCategory.EMULATOR]: () => 'EMULATOR',
+  [SecurityCheckCategory.DEBUGGER]: () => 'DEBUGGER',
+  [SecurityCheckCategory.INTEGRITY]: () => 'TAMPERING',
+  [SecurityCheckCategory.SCREEN_CAPTURE]: () => 'SCREEN_CAPTURE',
+  [SecurityCheckCategory.USB_DEBUGGING]: () => 'USB_DEBUGGING',
+  [SecurityCheckCategory.DEVELOPER_MODE]: () => 'DEVELOPER_MODE',
+  [SecurityCheckCategory.SSL_PINNING]: () => 'SSL_PINNING',
+  [SecurityCheckCategory.VPN_DETECTED]: (t) => (t.name.toLowerCase().includes('proxy') ? 'PROXY' : 'VPN'),
+  [SecurityCheckCategory.REMOTE_ACCESS]: () => 'REMOTE_ACCESS',
+};
+
+/**
+ * Converts a TelemetryReportPayload into the compact { mobile_number, threat_type } format.
+ * Never logs PII or payload details to console.
+ */
+export function formatThreatTypePayload(
+  payload: TelemetryReportPayload,
+  mobileNumber: string = ''
+): ThreatTypeReportPayload {
+  const threatTypeSet = new Set<string>();
+  for (const threat of payload.threats) {
+    const tagFn = CATEGORY_TAG_MAP[threat.category];
+    const tag = tagFn ? tagFn(threat, payload.platform) : String(threat.category);
+    threatTypeSet.add(tag);
+
+    const indicators = threat.indicators && threat.indicators.length > 0
+      ? ` (${threat.indicators.slice(0, 3).join(', ')})`
+      : '';
+    threatTypeSet.add(`${threat.name}${indicators}`);
+  }
+
+  return {
+    mobile_number: (mobileNumber || '').trim(),
+    threat_type: Array.from(threatTypeSet),
+  };
+}
 
 export interface TelemetryReportPayload {
   reportId: string;
@@ -33,6 +81,7 @@ export class SecurityReporter {
   private reportedThreatSignatures: Set<string> = new Set();
   private customSinks: ReportSink[] = [];
   private isFlushing: boolean = false;
+  private mobileNumber: string = '';
 
   constructor(reportingConfig: SecurityConfigOptions['reporting']) {
     this.config = reportingConfig;
@@ -42,8 +91,19 @@ export class SecurityReporter {
     this.config = newConfig;
   }
 
-  public addSink(sink: ReportSink): void {
+  public setMobileNumber(mobileNumber: string): void {
+    this.mobileNumber = (mobileNumber || '').trim();
+  }
+
+  public getMobileNumber(): string {
+    return this.mobileNumber;
+  }
+
+  public addSink(sink: ReportSink): () => void {
     this.customSinks.push(sink);
+    return () => {
+      this.customSinks = this.customSinks.filter((s) => s !== sink);
+    };
   }
 
   /**
@@ -71,7 +131,7 @@ export class SecurityReporter {
       this.threatQueue.shift(); // Evict oldest
     }
 
-    if (this.config.enabled) {
+    if (this.config.enabled || this.customSinks.length > 0) {
       await this.flush();
     }
   }
@@ -123,7 +183,13 @@ export class SecurityReporter {
       threats: batch,
       summary: {
         isSecure: batch.length === 0,
-        highestThreatLevel: batch.reduce((acc, curr) => curr.threatLevel, 'NONE'),
+        highestThreatLevel: batch.reduce<ThreatLevel>(
+          (highest, curr) =>
+            THREAT_LEVEL_WEIGHT[curr.threatLevel] > THREAT_LEVEL_WEIGHT[highest]
+              ? curr.threatLevel
+              : highest,
+          ThreatLevel.NONE
+        ),
         totalThreats: batch.length,
       },
     };

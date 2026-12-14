@@ -19,7 +19,6 @@ export const SECURITY_EVENT_NAMES = {
   THREAT_DETECTED: 'onSecurityThreatDetected',
   SCAN_COMPLETED: 'onSecurityScanCompleted',
   SCREEN_CAPTURE_CHANGED: 'onScreenCaptureStatusChanged',
-  TAPJACKING_DETECTED: 'onTapjackingDetected',
   USB_STATUS_CHANGED: 'onUsbStatusChanged',
   SCREENSHOT_ATTEMPTED: 'onScreenshotAttempted',
 } as const;

@@ -1,18 +1,22 @@
 # ProGuard / R8 consumer rules for react-native-security-shield
 # Automatically merged into the host application when building release APKs
 
-# Preserve React Native NativeModule interfaces
--keepclassmembers class * extends com.facebook.react.bridge.ReactContextBaseJavaModule {
-    @com.facebook.react.bridge.ReactMethod *;
+# Keep only ReactPackage instantiation entrypoint
+-keep class com.ReactNativeSecurity.SecurityPackage {
+    public <init>();
 }
 
--keep class com.ReactNativeSecurity.security.SecurityPackage { *; }
--keep class com.ReactNativeSecurity.security.SecurityModule { *; }
+# Keep only RN NativeModule constructor, name, and @ReactMethod entrypoints;
+# internal fields, helpers, and detector classes remain obfuscable by R8.
+-keep class com.ReactNativeSecurity.security.SecurityModule {
+    public <init>(com.facebook.react.bridge.ReactApplicationContext);
+    public java.lang.String getName();
+    @com.facebook.react.bridge.ReactMethod <methods>;
+}
 
-# Preserve JNI entrypoints for NativeSecuritySentinel (C++ bridge)
+# Preserve only native JNI method names bound to libnative_security.so
 -keep class com.ReactNativeSecurity.security.NativeSecuritySentinel {
     native <methods>;
-    public static <methods>;
 }
 
 # Suppress harmless warnings for optional dependencies

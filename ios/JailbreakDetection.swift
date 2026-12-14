@@ -158,14 +158,8 @@ public class JailbreakDetection {
     }
 
     private static func canFork() -> Bool {
-        let pid = fork()
-        if pid >= 0 {
-            if pid > 0 {
-                var status: Int32 = 0
-                waitpid(pid, &status, 0)
-            }
-            return true
-        }
+        // fork() is unavailable on iOS 26+. Use the remaining jailbreak checks
+        // because process spawning APIs can be restricted differently.
         return false
     }
 

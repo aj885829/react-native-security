@@ -90,6 +90,9 @@ object NativeSecuritySentinel {
     @JvmStatic
     external fun nativeHardKill(reason: String)
 
+    @JvmStatic
+    external fun nativeDenyDebuggerAttachment(): Boolean
+
     /**
      * Initializes the native sentinel core.
      * Thread-safe and idempotent.
@@ -290,5 +293,19 @@ object NativeSecuritySentinel {
         }
         android.os.Process.killProcess(android.os.Process.myPid())
         System.exit(137)
+    }
+
+    /**
+     * Marks the process non-dumpable (PR_SET_DUMPABLE = 0) via native prctl
+     * to block non-root ptrace / gdb attachment without breaking ART.
+     */
+    fun denyDebuggerAttachment(): Boolean {
+        if (!isLoaded) return false
+        return try {
+            nativeDenyDebuggerAttachment()
+        } catch (t: Throwable) {
+            Log.e(TAG, "Exception during nativeDenyDebuggerAttachment", t)
+            false
+        }
     }
 }

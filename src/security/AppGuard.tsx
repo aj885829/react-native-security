@@ -13,13 +13,22 @@ import {
   StyleSheet,
   TouchableOpacity,
   Pressable,
+  ActivityIndicator,
   Animated,
   Platform,
   AppState,
+  Modal,
+  Keyboard,
+  BackHandler,
   useColorScheme,
 } from 'react-native';
 import { Security } from './SecurityService';
 import { SecurityEvents } from './SecurityEvents';
+import {
+  formatThreatTypePayload,
+  ThreatTypeReportPayload,
+  TelemetryReportPayload,
+} from './SecurityReporter';
 import {
   SecurityDetectionSummary,
   SecurityThreat,
@@ -72,6 +81,29 @@ export interface AppGuardProps {
    */
   disableBuiltInUI?: boolean;
   /**
+   * Callback invoked when threats are detected to send the formatted { mobile_number, threat_type }
+   * payload to your backend API using your app's own HTTP client.
+   */
+  onReportThreat?: (
+    payload: ThreatTypeReportPayload,
+    rawPayload: TelemetryReportPayload
+  ) => Promise<boolean> | boolean;
+  /**
+   * Optional logged-in user context (e.g. { mobileNumber }) included in threat reports.
+   */
+  reportingUser?: { mobileNumber?: string };
+  /**
+   * Optional HTTPS-only endpoint URL registered at runtime so it remains permitted
+   * during blockNetworkOnThreat lockdown while staying out of security.config.json.
+   */
+  telemetryEndpoint?: string;
+  /**
+   * When true, hides app children behind the "Verifying Device Security..." screen
+   * until the initial boot scan completes. Defaults to false so the app opens immediately
+   * and blocks only when a threat is detected.
+   */
+  blockDuringBootScan?: boolean;
+  /**
    * Theme mode for the security action sheet:
    * - 'auto': Dynamically matches system dark/light theme via useColorScheme() (default).
    * - 'dark': Forces high-contrast dark theme.
@@ -85,8 +117,12 @@ export const AppGuard: React.FC<AppGuardProps> = ({
   config,
   onThreatDetected,
   onScanCompleted,
+  onReportThreat,
+  reportingUser,
+  telemetryEndpoint,
   loadingFallback,
   disableBuiltInUI = false,
+  blockDuringBootScan = false,
   theme = 'auto',
 }) => {
   const [isInitialized, setIsInitialized] = useState(false);
@@ -96,6 +132,7 @@ export const AppGuard: React.FC<AppGuardProps> = ({
   const [summary, setSummary] = useState<SecurityDetectionSummary | null>(null);
   const [lastScanTime, setLastScanTime] = useState<Date | null>(null);
   const [isScreenCaptured, setIsScreenCaptured] = useState(false);
+  const [appState, setAppState] = useState<string>(AppState?.currentState || 'active');
 
   // Sequential threat queue for bottom action sheet
   const [threatQueue, setThreatQueue] = useState<SecurityThreat[]>([]);
@@ -105,8 +142,45 @@ export const AppGuard: React.FC<AppGuardProps> = ({
   // Animation controllers
   const slideAnim = useRef(new Animated.Value(600)).current;
   const fadeAnim = useRef(new Animated.Value(0)).current;
+  const isInitializedRef = useRef(false);
+  const configRef = useRef(config);
+  const onThreatDetectedRef = useRef(onThreatDetected);
+  const onScanCompletedRef = useRef(onScanCompleted);
+  const onReportThreatRef = useRef(onReportThreat);
+
+  configRef.current = config;
+  onThreatDetectedRef.current = onThreatDetected;
+  onScanCompletedRef.current = onScanCompleted;
+  onReportThreatRef.current = onReportThreat;
+
+  useEffect(() => {
+    if (telemetryEndpoint) {
+      Security.setTelemetryEndpoint(telemetryEndpoint);
+    }
+  }, [telemetryEndpoint]);
+
+  useEffect(() => {
+    if (reportingUser !== undefined) {
+      Security.setReportingUser(reportingUser);
+    }
+  }, [reportingUser?.mobileNumber]);
+
+  useEffect(() => {
+    return Security.addReportSink(async (rawPayload) => {
+      const handler = onReportThreatRef.current;
+      if (!handler || rawPayload.threats.length === 0) {
+        return true;
+      }
+      const formatted = formatThreatTypePayload(
+        rawPayload,
+        Security.getReportingUser().mobileNumber
+      );
+      return await handler(formatted, rawPayload);
+    });
+  }, []);
 
   const showSheet = useCallback(() => {
+    Keyboard.dismiss();
     setIsSheetVisible(true);
     Animated.parallel([
       Animated.timing(fadeAnim, {
@@ -153,7 +227,7 @@ export const AppGuard: React.FC<AppGuardProps> = ({
       setIsSecure(scanSummary.isSecure);
       setLastScanTime(new Date());
 
-      onScanCompleted?.(scanSummary);
+      onScanCompletedRef.current?.(scanSummary);
 
       if (scanSummary.threats.length > 0) {
         setThreatQueue(scanSummary.threats);
@@ -175,27 +249,30 @@ export const AppGuard: React.FC<AppGuardProps> = ({
     let isMounted = true;
 
     async function bootstrapSecurity() {
+      const currentConfig = configRef.current;
       const isScreenProtectionAllowed =
-        config?.enabledChecks?.screenProtection !== false;
+        currentConfig?.enabledChecks?.screenProtection !== false;
       const autoScreenProt =
         isScreenProtectionAllowed &&
-        (config?.actions?.autoEnableScreenProtection ?? false);
+        (currentConfig?.actions?.autoEnableScreenProtection ??
+          HIGH_SECURITY_PROFILE.actions?.autoEnableScreenProtection ??
+          true);
 
       const effectiveConfig: DeepPartial<SecurityConfigOptions> = {
         ...HIGH_SECURITY_PROFILE,
-        ...config,
+        ...currentConfig,
         enabledChecks: {
           ...HIGH_SECURITY_PROFILE.enabledChecks,
-          ...(config?.enabledChecks || {}),
+          ...(currentConfig?.enabledChecks || {}),
         },
         actions: {
           ...HIGH_SECURITY_PROFILE.actions,
-          ...(config?.actions || {}),
+          ...(currentConfig?.actions || {}),
           autoEnableScreenProtection: autoScreenProt,
         },
         periodicCheck: {
           ...HIGH_SECURITY_PROFILE.periodicCheck,
-          ...(config?.periodicCheck || {}),
+          ...(currentConfig?.periodicCheck || {}),
         },
       };
 
@@ -207,6 +284,7 @@ export const AppGuard: React.FC<AppGuardProps> = ({
       setThreats(initialSummary.threats);
       setIsSecure(initialSummary.isSecure);
       setLastScanTime(new Date());
+      isInitializedRef.current = true;
       setIsInitialized(true);
 
       if (initialSummary.threats.length > 0) {
@@ -225,7 +303,7 @@ export const AppGuard: React.FC<AppGuardProps> = ({
     // 1. Live threat detected subscription
     const threatSub = SecurityEvents.onThreatDetected((threat) => {
       if (!isMounted) return;
-      onThreatDetected?.(threat);
+      onThreatDetectedRef.current?.(threat);
       setThreats((prev) => {
         if (prev.some((t) => t.id === threat.id || t.name === threat.name)) return prev;
         return [threat, ...prev];
@@ -246,7 +324,7 @@ export const AppGuard: React.FC<AppGuardProps> = ({
       setIsSecure(scanSummary.isSecure);
       setLastScanTime(new Date());
 
-      onScanCompleted?.(scanSummary);
+      onScanCompletedRef.current?.(scanSummary);
 
       if (scanSummary.threats.length > 0) {
         setThreatQueue(scanSummary.threats);
@@ -267,23 +345,25 @@ export const AppGuard: React.FC<AppGuardProps> = ({
 
     // 4. Real-time Live USB & Developer Settings change subscription
     const usbSub = SecurityEvents.onUsbStatusChanged(() => {
-      if (!isMounted) return;
+      if (!isMounted || !isInitializedRef.current) return;
       runScan();
     });
 
     return () => {
       isMounted = false;
+      isInitializedRef.current = false;
       threatSub.remove();
       scanSub.remove();
       screenSub.remove();
       usbSub.remove();
     };
-  }, [config, onThreatDetected, onScanCompleted, showSheet, hideSheet, runScan]);
+  }, [showSheet, hideSheet, runScan]);
 
-  // Re-scan automatically whenever the user returns from Settings to the active app
+  // Track OS foreground/background transitions and immediately re-scan on foreground return
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextAppState: any) => {
-      if (nextAppState === 'active') {
+      setAppState(nextAppState);
+      if (nextAppState === 'active' && isInitializedRef.current) {
         runScan();
       }
     });
@@ -444,22 +524,71 @@ export const AppGuard: React.FC<AppGuardProps> = ({
   );
 
   const isAppBlocked = !disableBuiltInUI && isSheetVisible && activeThreat !== null;
+  const shouldQuarantineChildren =
+    config?.actions?.quarantineChildrenOnBlock ??
+    HIGH_SECURITY_PROFILE.actions?.quarantineChildrenOnBlock ??
+    true;
+  const isBootVerifying = blockDuringBootScan && !disableBuiltInUI && !isInitialized;
+  const isScreenProtectionActive =
+    config?.enabledChecks?.screenProtection !== false &&
+    (config?.actions?.autoEnableScreenProtection ??
+      HIGH_SECURITY_PROFILE.actions?.autoEnableScreenProtection ??
+      true);
+  const isBackgroundPrivacyHidden =
+    isInitialized && !isAppBlocked && appState !== 'active' && isScreenProtectionActive;
+  const shouldUnmountChildren = isBootVerifying || (isAppBlocked && shouldQuarantineChildren);
+
+  // Force-dismiss any active soft keyboard/number pad and block Android hardware back while blocked
+  useEffect(() => {
+    if (!isAppBlocked) return;
+    Keyboard.dismiss();
+    const backSub = BackHandler.addEventListener('hardwareBackPress', () => true);
+    return () => backSub.remove();
+  }, [isAppBlocked]);
 
   return (
     <AppGuardContext.Provider value={contextValue}>
       <View style={[styles.rootContainer, { backgroundColor: palette.rootBg }]}>
-        {/* Application screens: Completely non-interactive and blocked when threats are active (unless custom UI is used) */}
-        <View
-          style={styles.contentContainer}
-          pointerEvents={isAppBlocked ? 'none' : 'auto'}
-          accessible={!isAppBlocked}
-          importantForAccessibility={isAppBlocked ? 'no-hide-descendants' : 'auto'}
-        >
-          {children}
-        </View>
+        {/* Zero-trust gate: do not mount or keep app children running during boot verification or active threat quarantine */}
+        {shouldUnmountChildren ? (
+          isBootVerifying ? (
+            loadingFallback || (
+              <View style={styles.quarantineContainer}>
+                <ActivityIndicator size="large" color={palette.primaryBtnBg} />
+                <Text style={[styles.quarantineTitle, { color: palette.title }]}>
+                  Verifying Device Security...
+                </Text>
+              </View>
+            )
+          ) : (
+            <View
+              style={styles.quarantineContainer}
+              pointerEvents="none"
+              accessible={false}
+              importantForAccessibility="no-hide-descendants"
+            />
+          )
+        ) : (
+          <View
+            style={styles.contentContainer}
+            pointerEvents={isAppBlocked || isBackgroundPrivacyHidden ? 'none' : 'auto'}
+            accessible={!isAppBlocked && !isBackgroundPrivacyHidden}
+            importantForAccessibility={isAppBlocked || isBackgroundPrivacyHidden ? 'no-hide-descendants' : 'auto'}
+          >
+            {children}
+          </View>
+        )}
+
+        {/* Privacy overlay when app moves to background / app switcher */}
+        {isBackgroundPrivacyHidden && (
+          <View
+            style={[styles.backgroundPrivacyShield, { backgroundColor: palette.rootBg }]}
+            pointerEvents="auto"
+          />
+        )}
 
         {/* Live Screen Recording Warning Bar if screen is being recorded */}
-        {isScreenCaptured && (
+        {isScreenCaptured && !shouldUnmountChildren && (
           <View style={styles.screenRecordingBanner}>
             <Text style={styles.screenRecordingText}>
               PROTECTED: Live screen capture or mirroring active
@@ -467,138 +596,148 @@ export const AppGuard: React.FC<AppGuardProps> = ({
           </View>
         )}
 
-        {/* Impassable Modal Backdrop: Non-dismissible (touches cannot pass through or close modal) */}
-        {!disableBuiltInUI && isSheetVisible && (
-          <Animated.View
-            style={[styles.backdrop, { opacity: fadeAnim, backgroundColor: palette.backdrop }]}
-            pointerEvents="auto"
-          />
-        )}
+        {/* Top-level native Modal blocks soft keypads, touches, focus, and hardware back */}
+        <Modal
+          visible={isAppBlocked}
+          transparent
+          animationType="none"
+          statusBarTranslucent
+          hardwareAccelerated
+          onRequestClose={() => { }}
+        >
+          <View style={styles.modalRoot} pointerEvents="auto">
+            {/* Impassable Modal Backdrop */}
+            <Animated.View
+              style={[styles.backdrop, { opacity: fadeAnim, backgroundColor: palette.backdrop }]}
+              pointerEvents="auto"
+            />
 
-        {/* Security Bottom Action Sheet - Built directly using AppActionsheet architecture */}
-        {!disableBuiltInUI && isSheetVisible && activeThreat && simplified && (
-          <Animated.View
-            style={[
-              styles.actionSheetContainer,
-              {
-                transform: [{ translateY: slideAnim }],
-                backgroundColor: palette.sheetBg,
-                borderColor: palette.border,
-              },
-            ]}
-          >
-            {/* Sheet Drag Grabber Handle */}
-            <View style={styles.handleContainer}>
-              <View style={[styles.handle, { backgroundColor: palette.handle }]} />
-            </View>
-
-            {/* Header: Security Icon & Title */}
-            <View style={styles.headerContainer}>
-              <View
+            {/* Security Bottom Action Sheet - Built directly using AppActionsheet architecture */}
+            {activeThreat && simplified && (
+              <Animated.View
                 style={[
-                  styles.iconCircle,
+                  styles.actionSheetContainer,
                   {
-                    backgroundColor:
-                      simplified.severityType === 'critical'
-                        ? palette.iconCriticalBg
-                        : simplified.severityType === 'high'
-                          ? palette.iconHighBg
-                          : palette.iconMediumBg,
+                    transform: [{ translateY: slideAnim }],
+                    backgroundColor: palette.sheetBg,
+                    borderColor: palette.border,
                   },
                 ]}
               >
-                <Text style={styles.iconCircleSymbol}>
-                  {simplified.severityType === 'critical' ? '🛡️' : '⚠️'}
-                </Text>
-              </View>
-
-              <View style={styles.headerTextCol}>
-                <Text style={[styles.sheetTitle, { color: palette.title }]}>{simplified.title}</Text>
-                <Text style={[styles.sheetSubtitle, { color: palette.subtitle }]}>
-                  {threatQueue.length > 1
-                    ? `Issue ${currentThreatIndex + 1} of ${threatQueue.length} • Security Protection`
-                    : 'Device Security Protection'}
-                </Text>
-              </View>
-            </View>
-
-            {/* Plain-English Business & Security Explanation */}
-            <View style={styles.bodyContainer}>
-              <Text style={[styles.bodyText, { color: palette.msg }]}>{simplified.explanation}</Text>
-            </View>
-
-            {/* Instruction Box: How to Resolve */}
-            <View style={[styles.instructionCard, { backgroundColor: palette.cardBg, borderColor: palette.border }]}>
-              <Text style={[styles.instructionTitle, { color: palette.instructionTitle }]}>
-                HOW TO RESOLVE
-              </Text>
-              <Text style={[styles.instructionStep, { color: palette.instructionStep }]}>
-                {simplified.quickFix}
-              </Text>
-              {countdownRemaining !== null && (
-                <View style={[styles.countdownInline, { borderTopColor: palette.border }]}>
-                  <Text style={[styles.countdownNotice, { color: palette.countdownNotice }]}>
-                    Session closing in {countdownRemaining}s to protect your account.
-                  </Text>
+                {/* Sheet Drag Grabber Handle */}
+                <View style={styles.handleContainer}>
+                  <View style={[styles.handle, { backgroundColor: palette.handle }]} />
                 </View>
-              )}
-            </View>
 
-            {/* Action Buttons: Full-width accessible actions */}
-            <View style={styles.buttonGroup}>
-              {isDeveloperOrUsbThreat && (
-                <Pressable
-                  onPress={handleOpenDeveloperSettings}
-                  style={({ pressed }: any) => [
-                    styles.primaryButton,
-                    { backgroundColor: palette.primaryBtnBg },
-                    pressed && styles.buttonPressed,
-                  ]}
-                  accessible={true}
-                  accessibilityRole="button"
-                >
-                  <Text style={styles.primaryButtonText}>Open Settings</Text>
-                </Pressable>
-              )}
+                {/* Header: Security Icon & Title */}
+                <View style={styles.headerContainer}>
+                  <View
+                    style={[
+                      styles.iconCircle,
+                      {
+                        backgroundColor:
+                          simplified.severityType === 'critical'
+                            ? palette.iconCriticalBg
+                            : simplified.severityType === 'high'
+                              ? palette.iconHighBg
+                              : palette.iconMediumBg,
+                      },
+                    ]}
+                  >
+                    <Text style={styles.iconCircleSymbol}>
+                      {simplified.severityType === 'critical' ? '🛡️' : '⚠️'}
+                    </Text>
+                  </View>
 
-              <Pressable
-                onPress={handleTerminate}
-                style={({ pressed }: any) => [
-                  isDeveloperOrUsbThreat ? styles.secondaryButton : styles.primaryDestructiveButton,
-                  isDeveloperOrUsbThreat ? { borderColor: palette.border } : null,
-                  pressed && styles.buttonPressed,
-                ]}
-                accessible={true}
-                accessibilityRole="button"
-              >
-                <Text
-                  style={[
-                    isDeveloperOrUsbThreat ? styles.secondaryButtonText : styles.primaryDestructiveButtonText,
-                    { color: isDeveloperOrUsbThreat ? palette.destructiveText : '#FFFFFF' },
-                  ]}
-                >
-                  Exit App {countdownRemaining !== null ? `(${countdownRemaining}s)` : ''}
-                </Text>
-              </Pressable>
+                  <View style={styles.headerTextCol}>
+                    <Text style={[styles.sheetTitle, { color: palette.title }]}>{simplified.title}</Text>
+                    <Text style={[styles.sheetSubtitle, { color: palette.subtitle }]}>
+                      {threatQueue.length > 1
+                        ? `Issue ${currentThreatIndex + 1} of ${threatQueue.length} • Security Protection`
+                        : 'Device Security Protection'}
+                    </Text>
+                  </View>
+                </View>
 
-              {threatQueue.length > 1 && (
-                <Pressable
-                  onPress={handleNextThreat}
-                  style={({ pressed }: any) => [
-                    styles.paginationButton,
-                    pressed && styles.buttonPressed,
-                  ]}
-                  accessible={true}
-                  accessibilityRole="button"
-                >
-                  <Text style={[styles.paginationButtonText, { color: palette.mutedText }]}>
-                    View Next Issue ({((currentThreatIndex + 1) % threatQueue.length) + 1} of {threatQueue.length}) →
+                {/* Plain-English Business & Security Explanation */}
+                <View style={styles.bodyContainer}>
+                  <Text style={[styles.bodyText, { color: palette.msg }]}>{simplified.explanation}</Text>
+                </View>
+
+                {/* Instruction Box: How to Resolve */}
+                <View style={[styles.instructionCard, { backgroundColor: palette.cardBg, borderColor: palette.border }]}>
+                  <Text style={[styles.instructionTitle, { color: palette.instructionTitle }]}>
+                    HOW TO RESOLVE
                   </Text>
-                </Pressable>
-              )}
-            </View>
-          </Animated.View>
-        )}
+                  <Text style={[styles.instructionStep, { color: palette.instructionStep }]}>
+                    {simplified.quickFix}
+                  </Text>
+                  {countdownRemaining !== null && (
+                    <View style={[styles.countdownInline, { borderTopColor: palette.border }]}>
+                      <Text style={[styles.countdownNotice, { color: palette.countdownNotice }]}>
+                        Session closing in {countdownRemaining}s to protect your account.
+                      </Text>
+                    </View>
+                  )}
+                </View>
+
+                {/* Action Buttons: Full-width accessible actions */}
+                <View style={styles.buttonGroup}>
+                  {isDeveloperOrUsbThreat && (
+                    <Pressable
+                      onPress={handleOpenDeveloperSettings}
+                      style={({ pressed }: any) => [
+                        styles.primaryButton,
+                        { backgroundColor: palette.primaryBtnBg },
+                        pressed && styles.buttonPressed,
+                      ]}
+                      accessible={true}
+                      accessibilityRole="button"
+                    >
+                      <Text style={styles.primaryButtonText}>Open Settings</Text>
+                    </Pressable>
+                  )}
+
+                  <Pressable
+                    onPress={handleTerminate}
+                    style={({ pressed }: any) => [
+                      isDeveloperOrUsbThreat ? styles.secondaryButton : styles.primaryDestructiveButton,
+                      isDeveloperOrUsbThreat ? { borderColor: palette.border } : null,
+                      pressed && styles.buttonPressed,
+                    ]}
+                    accessible={true}
+                    accessibilityRole="button"
+                  >
+                    <Text
+                      style={[
+                        isDeveloperOrUsbThreat ? styles.secondaryButtonText : styles.primaryDestructiveButtonText,
+                        { color: isDeveloperOrUsbThreat ? palette.destructiveText : '#FFFFFF' },
+                      ]}
+                    >
+                      Exit App {countdownRemaining !== null ? `(${countdownRemaining}s)` : ''}
+                    </Text>
+                  </Pressable>
+
+                  {threatQueue.length > 1 && (
+                    <Pressable
+                      onPress={handleNextThreat}
+                      style={({ pressed }: any) => [
+                        styles.paginationButton,
+                        pressed && styles.buttonPressed,
+                      ]}
+                      accessible={true}
+                      accessibilityRole="button"
+                    >
+                      <Text style={[styles.paginationButtonText, { color: palette.mutedText }]}>
+                        View Next Issue ({((currentThreatIndex + 1) % threatQueue.length) + 1} of {threatQueue.length}) →
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
+              </Animated.View>
+            )}
+          </View>
+        </Modal>
       </View>
     </AppGuardContext.Provider>
   );
@@ -618,6 +757,24 @@ const styles = StyleSheet.create({
     backgroundColor: '#0A0F1D',
   },
   contentContainer: {
+    flex: 1,
+  },
+  quarantineContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  quarantineTitle: {
+    marginTop: 14,
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  backgroundPrivacyShield: {
+    ...StyleSheet.absoluteFill,
+    zIndex: 997,
+  },
+  modalRoot: {
     flex: 1,
   },
   backdrop: {

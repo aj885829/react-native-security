@@ -161,19 +161,29 @@ class IntegrityChecker(private val context: Context) {
         }
     }
 
+    companion object {
+        @Volatile
+        private var cachedBundleChecksum: String? = null
+    }
+
     /**
      * Calculates SHA-256 hash of the bundled JavaScript / Hermes bytecode (assets/index.android.bundle)
      */
     fun getBundleChecksum(failedChecks: MutableList<String>? = null): String {
+        cachedBundleChecksum?.let { cached ->
+            if (cached.isNotEmpty()) return cached
+        }
         return try {
             context.assets.open("index.android.bundle").use { inputStream ->
                 val md = MessageDigest.getInstance("SHA-256")
-                val buffer = ByteArray(8192)
+                val buffer = ByteArray(65536)
                 var bytesRead: Int
                 while (inputStream.read(buffer).also { bytesRead = it } != -1) {
                     md.update(buffer, 0, bytesRead)
                 }
-                bytesToHex(md.digest())
+                val checksum = bytesToHex(md.digest())
+                cachedBundleChecksum = checksum
+                checksum
             }
         } catch (e: Exception) {
             // In development mode with Metro, index.android.bundle is served over network

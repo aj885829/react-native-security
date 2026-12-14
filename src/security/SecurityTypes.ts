@@ -16,7 +16,6 @@ export enum SecurityCheckCategory {
   FRIDA_HOOKING = 'FRIDA_HOOKING',
   EMULATOR = 'EMULATOR',
   DEBUGGER = 'DEBUGGER',
-  TAPJACKING = 'TAPJACKING',
   INTEGRITY = 'INTEGRITY',
   SCREEN_CAPTURE = 'SCREEN_CAPTURE',
   USB_DEBUGGING = 'USB_DEBUGGING',
@@ -61,7 +60,7 @@ export interface NativeCheckResult {
 
   /**
    * Category 3: Runtime Interaction Risk
-   * Tapjacking overlay, active screen sharing/recording, or active ADB USB debugging.
+   * Active screen sharing/recording, or active ADB USB debugging.
    */
   isRuntimeRisk?: boolean;
 
@@ -115,11 +114,6 @@ export interface EmulatorDetectionResult extends NativeCheckResult {
 export interface DebuggerDetectionResult extends NativeCheckResult {
   isDebuggerAttached: boolean;
   isWaitingForDebugger?: boolean;
-}
-
-export interface TapjackingResult extends NativeCheckResult {
-  hasOverlayDetected: boolean;
-  activeOverlays: string[];
 }
 
 export type DetectionSignalState = 'ENABLED' | 'DISABLED' | 'UNKNOWN';
@@ -228,7 +222,6 @@ export interface SecurityDetectionSummary {
     frida?: FridaDetectionResult;
     emulator?: EmulatorDetectionResult;
     debugger?: DebuggerDetectionResult;
-    tapjacking?: TapjackingResult;
     integrity?: IntegrityCheckResult;
     screenProtection?: ScreenProtectionResult;
     usb?: UsbDetectionResult;
@@ -273,7 +266,6 @@ export interface SecurityConfigOptions {
     frida: boolean;
     emulator: boolean;
     debugger: boolean;
-    tapjacking: boolean;
     integrity: boolean;
     screenProtection: boolean;
     usbDebugging: boolean;
@@ -294,6 +286,10 @@ export interface SecurityConfigOptions {
     killGracePeriodMs: number;
     autoEnableScreenProtection: boolean;
     autoEnableTapjackingProtection: boolean;
+    autoBlockDebuggerAttachment?: boolean;
+    blockNetworkOnThreat?: boolean;
+    quarantineChildrenOnBlock?: boolean;
+    pauseChecksInBackground?: boolean;
   };
   integrity: IntegrityExpectations;
   sslDomains?: Record<string, string[]>;

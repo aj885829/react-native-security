@@ -42,7 +42,7 @@ class SecurityModule(private val reactContext: ReactApplicationContext) :
 
     // Bounded thread pools with explicit queue limits to protect system resources
     private val workerExecutor = ThreadPoolExecutor(
-        2, 4, 30L, TimeUnit.SECONDS,
+        4, 8, 30L, TimeUnit.SECONDS,
         ArrayBlockingQueue<Runnable>(64)
     )
 
@@ -53,6 +53,7 @@ class SecurityModule(private val reactContext: ReactApplicationContext) :
 
     init {
         NativeSecuritySentinel.initialize(reactContext)
+        SslPinning.installGlobalSecurityClient(debuggerDetection.isDebuggableBuild())
         reactContext.addLifecycleEventListener(this)
         screenProtection.startMonitoring { isCaptured ->
             val params = Arguments.createMap().apply {
@@ -409,6 +410,19 @@ class SecurityModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun denyDebuggerAttachment(rawPromise: Promise) {
+        executeOnWorker(rawPromise) { promise ->
+            // Never harden ptrace/dumpable in debuggable builds so local Android Studio debugging continues to work.
+            if (debuggerDetection.isDebuggableBuild()) {
+                promise.resolve(false)
+                return@executeOnWorker
+            }
+            val denied = NativeSecuritySentinel.denyDebuggerAttachment()
+            promise.resolve(denied)
+        }
+    }
+
+    @ReactMethod
     fun checkNativeSecurity(rawPromise: Promise) {
         executeOnWorker(rawPromise) { promise ->
             val nativeResult = NativeSecuritySentinel.performDeepScan()
@@ -422,26 +436,6 @@ class SecurityModule(private val reactContext: ReactApplicationContext) :
                 putString("scanStatus", nativeResult.scanStatus)
                 putArray("failedChecks", listToWritableArray(nativeResult.failedChecks))
                 putBoolean("isIndeterminate", nativeResult.isIndeterminate)
-            }
-            promise.resolve(map)
-        }
-    }
-
-    @ReactMethod
-    fun checkTapjacking(rawPromise: Promise) {
-        executeOnWorker(rawPromise) { promise ->
-            val result = tapjackingProtection.checkOverlays()
-            val map = Arguments.createMap().apply {
-                putBoolean("isCompromised", false)
-                putBoolean("isRuntimeRisk", result.hasOverlayDetected)
-                putBoolean("hasOverlayDetected", result.hasOverlayDetected)
-                putArray("activeOverlays", listToWritableArray(result.activeOverlays))
-                putString("threatLevel", if (result.hasOverlayDetected) "HIGH" else "NONE")
-                putArray("indicators", listToWritableArray(result.indicators))
-                putString("scanStatus", result.scanStatus)
-                putBoolean("scanSuccessful", result.scanSuccessful)
-                putArray("failedChecks", listToWritableArray(result.failedChecks))
-                putBoolean("isIndeterminate", result.isIndeterminate)
             }
             promise.resolve(map)
         }
@@ -629,6 +623,21 @@ class SecurityModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun setNetworkBlocked(blocked: Boolean, allowedTelemetryHost: String?, rawPromise: Promise) {
+        val promise = (rawPromise as? SafeSettledPromise) ?: SafeSettledPromise(rawPromise)
+        try {
+            SslPinning.setNetworkBlocked(
+                blocked = blocked,
+                telemetryHost = allowedTelemetryHost,
+                isDebuggable = debuggerDetection.isDebuggableBuild()
+            )
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("NETWORK_BLOCK_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
     fun executeSecureRequest(
         urlString: String,
         method: String,
@@ -751,7 +760,10 @@ class SecurityModule(private val reactContext: ReactApplicationContext) :
     }
 
     override fun onHostResume() {
-        screenProtection.startScreenshotDetection(reactContext.currentActivity) {
+        val activity = reactContext.currentActivity
+        screenProtection.reapplyIfEnabled(activity)
+        tapjackingProtection.reapplyIfEnabled(activity)
+        screenProtection.startScreenshotDetection(activity) {
             sendEvent("onScreenshotAttempted", Arguments.createMap())
         }
     }

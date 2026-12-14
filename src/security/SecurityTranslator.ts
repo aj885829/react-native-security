@@ -175,14 +175,6 @@ export function translateIndicator(indicator: string): string {
     return 'QEMU virtualization driver';
   }
 
-  // 6. Tapjacking / Overlays
-  if (ind.includes('SYSTEM_ALERT_WINDOW')) {
-    return 'Overlay window permission active';
-  }
-  if (ind.includes('ACCESSIBILITY_SERVICES_ACTIVE')) {
-    return 'Active screen accessibility overlay';
-  }
-
   // 7. USB & Dev Settings
   if (ind.includes('ADB_USB_DEBUGGING_ENABLED') || ind.includes('ADB_GLOBAL_FLAG_SET') || ind.includes('ADB_USB_STATE_ACTIVE')) {
     return 'USB Debugging is turned on';
@@ -193,8 +185,29 @@ export function translateIndicator(indicator: string): string {
   if (ind.includes('DEVELOPER_OPTIONS') || ind.includes('DEV_OPTIONS')) {
     return 'Developer Options menu enabled';
   }
-  if (ind.includes('USB_CABLE_CONNECTED') || ind.includes('USB_HARDWARE_CONNECTED') || ind.includes('BATTERY_PLUGGED_USB') || ind.includes('USB_DEVICE_ATTACHED')) {
-    return 'USB cable connected to device';
+  if (ind.includes('USB_DATA_MTP_ACTIVE')) {
+    return 'USB File Transfer (MTP) active';
+  }
+  if (ind.includes('USB_DATA_PTP_ACTIVE')) {
+    return 'USB Photo Transfer (PTP) active';
+  }
+  if (ind.includes('USB_DATA_TETHERING_ACTIVE')) {
+    return 'USB Tethering active';
+  }
+  if (ind.includes('USB_DATA_MIDI_ACTIVE')) {
+    return 'USB MIDI mode active';
+  }
+  if (ind.includes('USB_DATA_WEBCAM_ACTIVE')) {
+    return 'USB Webcam mode active';
+  }
+  if (ind.includes('USB_ACCESSORY')) {
+    return 'USB accessory connected';
+  }
+  if (ind.includes('USB_HOST_CONNECTED') || ind.includes('USB_DEVICE_ATTACHED')) {
+    return 'External USB peripheral connected';
+  }
+  if (ind.includes('USB_CABLE_CONNECTED') || ind.includes('USB_HARDWARE_CONNECTED') || ind.includes('BATTERY_PLUGGED_USB') || ind.includes('USB_DATA_CONNECTION_ACTIVE')) {
+    return 'USB data connection active';
   }
 
   // 8. Screen Sharing
@@ -213,7 +226,13 @@ export function translateIndicator(indicator: string): string {
     return 'Secure connection failed';
   }
 
-  // 10. VPN & Proxy
+  // 10. VPN, Proxy & Untrusted Network
+  if (ind.includes('SECURE_CONNECTION_BLOCKED') || ind.includes('TLS_MITM_INTERCEPTED') || ind.includes('SSL_CERTIFICATE_UNTRUSTED')) {
+    return 'Untrusted Wi-Fi or SSL certificate detected';
+  }
+  if (ind.includes('CAPTIVE_PORTAL_ACTIVE')) {
+    return 'Wi-Fi sign-in portal required';
+  }
   if (ind.includes('VPN_TRANSPORT') || ind.includes('VPN_INTERFACE') || ind.includes('SCOPED_VPN') || ind.includes('VPN_NETWORK_INFO')) {
     return 'Active VPN tunnel connected';
   }
@@ -406,18 +425,6 @@ export function getSimplifiedThreatInfo(threat: SecurityThreat): SimplifiedThrea
         indicators: translatedIndicators,
       };
 
-    case SecurityCheckCategory.TAPJACKING:
-      return {
-        title: 'Screen Overlay Active',
-        categoryName: 'INTERACTION',
-        explanation: 'Another app has permission to draw floating windows on your screen.',
-        quickFix: 'Close floating chat heads or screen dimmers.',
-        severityLabel: 'Warning',
-        severityType: 'medium',
-        detailItem: primaryIndicator || 'Overlay window active',
-        indicators: translatedIndicators,
-      };
-
     case SecurityCheckCategory.DEVELOPER_MODE:
       return {
         title: 'Developer Options Enabled',
@@ -439,11 +446,11 @@ export function getSimplifiedThreatInfo(threat: SecurityThreat): SimplifiedThrea
         return {
           title: 'Wired Connection Restricted',
           categoryName: 'CONNECTION',
-          explanation: 'A physical USB connection is detected. Security policy restricts using this application while connected via cable.',
-          quickFix: 'Unplug the USB cable from your device to continue using the app.',
+          explanation: 'A USB data transfer or peripheral connection is active. Only Charging-only mode is permitted while using this app.',
+          quickFix: 'Switch your USB mode to "Charging only / No data transfer" or unplug the USB cable.',
           severityLabel: 'Restricted',
           severityType: 'high',
-          detailItem: 'Wired connection active',
+          detailItem: primaryIndicator || 'USB data mode active',
           indicators: translatedIndicators,
         };
       }
@@ -500,6 +507,36 @@ export function getSimplifiedThreatInfo(threat: SecurityThreat): SimplifiedThrea
       };
 
     case SecurityCheckCategory.VPN_DETECTED: {
+      const isBlockedConnection =
+        threat.name === 'Secure Connection Blocked' ||
+        rawIndicators.some((i) => i.includes('SECURE_CONNECTION_BLOCKED'));
+      if (isBlockedConnection) {
+        return {
+          title: 'Untrusted Network / SSL Error',
+          categoryName: 'NETWORK SECURITY',
+          explanation: 'This Wi-Fi or network is blocking or intercepting secure HTTPS connections with an untrusted certificate.',
+          quickFix: 'Disconnect from this Wi-Fi and switch to mobile data or a trusted network.',
+          severityLabel: 'Action Required',
+          severityType: 'high',
+          detailItem: primaryIndicator || 'Untrusted SSL connection',
+          indicators: translatedIndicators,
+        };
+      }
+      const isCaptive =
+        threat.name === 'Captive Portal Wi-Fi Active' ||
+        rawIndicators.some((i) => i.includes('CAPTIVE_PORTAL_ACTIVE'));
+      if (isCaptive) {
+        return {
+          title: 'Wi-Fi Login Required',
+          categoryName: 'NETWORK SECURITY',
+          explanation: 'This Wi-Fi network requires portal sign-in or certification before secure internet access is allowed.',
+          quickFix: 'Complete the Wi-Fi sign-in in your browser or switch to mobile data.',
+          severityLabel: 'Action Required',
+          severityType: 'medium',
+          detailItem: primaryIndicator || 'Captive Wi-Fi portal',
+          indicators: translatedIndicators,
+        };
+      }
       const isProxy = rawIndicators.some(
         (i) => i.includes('PROXY') || i.startsWith('JVM_') || i.includes('PAC_')
       );

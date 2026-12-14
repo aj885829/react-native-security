@@ -75,6 +75,10 @@ declare module 'react-native' {
   export const Animated: any;
   export const Dimensions: any;
   export const Modal: any;
+  export const Keyboard: {
+    dismiss: () => void;
+    addListener?: (eventName: string, listener: (...args: any[]) => void) => { remove: () => void };
+  };
   export const AppState: {
     currentState: string;
     addEventListener: (type: string, listener: (state: string) => void) => { remove: () => void };

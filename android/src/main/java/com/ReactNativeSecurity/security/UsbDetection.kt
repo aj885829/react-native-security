@@ -7,7 +7,6 @@ import android.content.IntentFilter
 import android.database.ContentObserver
 import android.hardware.usb.UsbManager
 import android.net.Uri
-import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -118,11 +117,15 @@ class UsbDetection(private val context: Context) {
             val initial = checkUsb()
             lastMonitoredSignature = buildSignature(initial)
 
-            // 1. Live USB connection state receiver (without noisy battery level broadcasts)
+            // 1. Live USB connection & function-mode receiver (without noisy battery level broadcasts)
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_POWER_CONNECTED)
                 addAction(Intent.ACTION_POWER_DISCONNECTED)
                 addAction("android.hardware.usb.action.USB_STATE")
+                addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+                addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+                addAction(UsbManager.ACTION_USB_ACCESSORY_ATTACHED)
+                addAction(UsbManager.ACTION_USB_ACCESSORY_DETACHED)
             }
 
             usbReceiver = object : BroadcastReceiver() {
@@ -133,7 +136,7 @@ class UsbDetection(private val context: Context) {
 
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    context.registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                    context.registerReceiver(usbReceiver, filter, Context.RECEIVER_EXPORTED)
                 } else {
                     context.registerReceiver(usbReceiver, filter)
                 }
@@ -190,7 +193,7 @@ class UsbDetection(private val context: Context) {
                 Log.e("UsbDetection", "scheduleCheck error: ${e.message}")
             }
         }
-        mainHandler.postDelayed(debounceRunnable!!, 200)
+        mainHandler.postDelayed(debounceRunnable!!, 50)
     }
 
     fun stopMonitoring() {
@@ -222,20 +225,29 @@ class UsbDetection(private val context: Context) {
      */
     private fun readDeveloperSettingSignal(settingKey: String): SignalState {
         return try {
-            val rawValue: String? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
-                Settings.Global.getString(context.contentResolver, settingKey)
+            val globalVal: String? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
+                Settings.Global.getString(context.contentResolver, settingKey)?.trim()
             } else {
-                @Suppress("DEPRECATION")
-                Settings.Secure.getString(context.contentResolver, settingKey)
+                null
             }
+            @Suppress("DEPRECATION")
+            val rawValue: String? = if (globalVal == "1" || globalVal.equals("true", ignoreCase = true)) {
+                globalVal
+            } else {
+                val secureVal = Settings.Secure.getString(context.contentResolver, settingKey)?.trim()
+                if (secureVal == "1" || secureVal.equals("true", ignoreCase = true)) secureVal else globalVal ?: secureVal
+            }
+
+            val isAndroid17OrPreview = Build.VERSION.SDK_INT >= 37 ||
+                (Build.VERSION.SDK_INT == 36 && Build.VERSION.PREVIEW_SDK_INT > 0)
 
             when {
                 rawValue == null -> SignalState.UNKNOWN
                 rawValue == "1" || rawValue.equals("true", ignoreCase = true) -> SignalState.ENABLED
                 rawValue == "0" || rawValue.equals("false", ignoreCase = true) -> {
-                    // Android 17 (API 37+) redacts ADB_ENABLED, DEVELOPMENT_SETTINGS_ENABLED,
-                    // and adb_wifi_enabled to "0" for non-system third-party callers.
-                    if (Build.VERSION.SDK_INT >= 37) SignalState.UNKNOWN else SignalState.DISABLED
+                    // Android 17+ (API 37+ / Baklava preview) redacts ADB_ENABLED and DEVELOPMENT_SETTINGS_ENABLED
+                    // to "0" for non-system third-party callers.
+                    if (isAndroid17OrPreview) SignalState.UNKNOWN else SignalState.DISABLED
                 }
                 else -> SignalState.UNKNOWN
             }
@@ -291,48 +303,94 @@ class UsbDetection(private val context: Context) {
         return settingState
     }
 
+    /**
+     * Evaluates whether a non-charging USB connection is active (data transfer, tethering,
+     * MIDI, accessory, USB host/OTG peripheral, or ADB over USB).
+     * Pure charging mode (wall AC, wireless, or USB "Charging only / No data transfer") returns false.
+     */
     private fun isUsbConnected(
         failedChecks: MutableList<String>,
         indicators: MutableList<String>
     ): Boolean {
-        // 1. Android sticky broadcast USB_STATE check (instant hardware state)
+        var hasDataOrPeripheralMode = false
+
+        // 1. Inspect USB_STATE sticky broadcast for active data/peripheral/debug functions
         try {
             val usbStateIntent = context.registerReceiver(null, IntentFilter("android.hardware.usb.action.USB_STATE"))
             if (usbStateIntent != null) {
-                val isConnected = usbStateIntent.getBooleanExtra("connected", false)
-                if (isConnected) {
-                    indicators.add("USB_HARDWARE_CONNECTED")
-                    return true
+                val connected = usbStateIntent.getBooleanExtra("connected", false)
+                val hostConnected = usbStateIntent.getBooleanExtra("host_connected", false)
+                val mtp = usbStateIntent.getBooleanExtra("mtp", false)
+                val ptp = usbStateIntent.getBooleanExtra("ptp", false)
+                val rndis = usbStateIntent.getBooleanExtra("rndis", false)
+                val ncm = usbStateIntent.getBooleanExtra("ncm", false)
+                val midi = usbStateIntent.getBooleanExtra("midi", false)
+                val uvc = usbStateIntent.getBooleanExtra("uvc", false)
+                val accessory = usbStateIntent.getBooleanExtra("accessory", false)
+                val adb = usbStateIntent.getBooleanExtra("adb", false)
+
+                if (connected) {
+                    if (mtp) {
+                        indicators.add("USB_DATA_MTP_ACTIVE")
+                        hasDataOrPeripheralMode = true
+                    }
+                    if (ptp) {
+                        indicators.add("USB_DATA_PTP_ACTIVE")
+                        hasDataOrPeripheralMode = true
+                    }
+                    if (rndis || ncm) {
+                        indicators.add("USB_DATA_TETHERING_ACTIVE")
+                        hasDataOrPeripheralMode = true
+                    }
+                    if (midi) {
+                        indicators.add("USB_DATA_MIDI_ACTIVE")
+                        hasDataOrPeripheralMode = true
+                    }
+                    if (uvc) {
+                        indicators.add("USB_DATA_WEBCAM_ACTIVE")
+                        hasDataOrPeripheralMode = true
+                    }
+                    if (accessory) {
+                        indicators.add("USB_ACCESSORY_CONNECTED")
+                        hasDataOrPeripheralMode = true
+                    }
+                    if (adb) {
+                        indicators.add("ADB_USB_STATE_ACTIVE")
+                        hasDataOrPeripheralMode = true
+                    }
+                }
+
+                if (hostConnected) {
+                    indicators.add("USB_HOST_CONNECTED")
+                    hasDataOrPeripheralMode = true
                 }
             }
         } catch (e: Exception) {
+            failedChecks.add("USB_STATE_CHECK_FAILED")
             Log.d("UsbDetection", "USB_STATE receiver check error: ${e.message}")
         }
 
-        // 2. UsbManager attached devices check
+        // 2. UsbManager attached USB host devices / OTG peripherals & accessories
         try {
             val usbManager = context.getSystemService(Context.USB_SERVICE) as? UsbManager
-            if (usbManager != null && usbManager.deviceList.isNotEmpty()) {
-                indicators.add("USB_DEVICE_ATTACHED")
-                return true
+            if (usbManager != null) {
+                if (usbManager.deviceList.isNotEmpty()) {
+                    indicators.add("USB_DEVICE_ATTACHED")
+                    hasDataOrPeripheralMode = true
+                }
+                @Suppress("DEPRECATION")
+                val accessories = usbManager.accessoryList
+                if (!accessories.isNullOrEmpty()) {
+                    indicators.add("USB_ACCESSORY_ATTACHED")
+                    hasDataOrPeripheralMode = true
+                }
             }
         } catch (e: Exception) {
+            failedChecks.add("USB_MANAGER_CHECK_FAILED")
             Log.d("UsbDetection", "UsbManager check error: ${e.message}")
         }
 
-        // 3. On-demand battery charging status check (BATTERY_PLUGGED_USB)
-        return try {
-            val intentFilter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
-            val batteryStatus: Intent? = context.registerReceiver(null, intentFilter)
-            val chargePlug = batteryStatus?.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1) ?: -1
-            val isPluggedUsb = chargePlug == BatteryManager.BATTERY_PLUGGED_USB
-            if (isPluggedUsb) {
-                indicators.add("BATTERY_PLUGGED_USB")
-            }
-            isPluggedUsb
-        } catch (e: Exception) {
-            failedChecks.add("USB_BATTERY_STATE_FAILED")
-            false
-        }
+        // Pure charging-only (AC, wireless, or USB "No data transfer") does NOT trigger restriction
+        return hasDataOrPeripheralMode
     }
 }

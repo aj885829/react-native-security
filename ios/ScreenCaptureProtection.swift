@@ -106,32 +106,39 @@ public class ScreenCaptureProtection {
     }
 
     private func showPrivacyOverlay() {
-        guard let keyWindow = getKeyWindow(), privacyView == nil else { return }
+        DispatchQueue.main.async {
+            guard let keyWindow = self.getKeyWindow(), self.privacyView == nil else { return }
 
-        let blurEffect = UIBlurEffect(style: .dark)
-        let blurView = UIVisualEffectView(effect: blurEffect)
-        blurView.frame = keyWindow.bounds
-        blurView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        blurView.tag = 998877
+            let blurEffect = UIBlurEffect(style: .dark)
+            let blurView = UIVisualEffectView(effect: blurEffect)
+            blurView.frame = keyWindow.bounds
+            blurView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            blurView.tag = 998877
 
-        keyWindow.addSubview(blurView)
-        keyWindow.bringSubviewToFront(blurView)
-        privacyView = blurView
+            keyWindow.addSubview(blurView)
+            keyWindow.bringSubviewToFront(blurView)
+            self.privacyView = blurView
+        }
     }
 
     private func hidePrivacyOverlay() {
-        guard let keyWindow = getKeyWindow() else { return }
-        keyWindow.viewWithTag(998877)?.removeFromSuperview()
-        privacyView = nil
+        DispatchQueue.main.async {
+            self.privacyView?.removeFromSuperview()
+            self.privacyView = nil
+            self.getKeyWindow()?.viewWithTag(998877)?.removeFromSuperview()
+        }
     }
 
     private func getKeyWindow() -> UIWindow? {
         if #available(iOS 13.0, *) {
-            return UIApplication.shared.connectedScenes
-                .filter { $0.activationState == .foregroundActive }
+            // Include .foregroundInactive because willResignActiveNotification fires during transition to App Switcher
+            let windowScenes = UIApplication.shared.connectedScenes
                 .compactMap { $0 as? UIWindowScene }
-                .first?.windows
-                .first(where: \.isKeyWindow)
+            let activeOrInactive = windowScenes.first { $0.activationState == .foregroundActive }
+                ?? windowScenes.first { $0.activationState == .foregroundInactive }
+                ?? windowScenes.first
+            return activeOrInactive?.windows.first(where: \.isKeyWindow)
+                ?? activeOrInactive?.windows.first(where: { !$0.isHidden })
         } else {
             return UIApplication.shared.keyWindow
         }

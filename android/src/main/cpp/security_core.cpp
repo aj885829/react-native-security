@@ -18,13 +18,20 @@
 #include <poll.h>
 #include <time.h>
 #include <sys/syscall.h>
+#include <sys/prctl.h>
 #include <android/log.h>
 #include <atomic>
 
+#ifdef NDEBUG
+#define LOGI(...) ((void)0)
+#define LOGW(...) ((void)0)
+#define LOGE(...) ((void)0)
+#else
 #define TAG "NativeSecurity"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
+#endif
 
 // Threat bitmask constants matching Kotlin
 #define THREAT_DEBUGGER_ATTACHED         0x0001
@@ -165,12 +172,11 @@ static void execute_hard_kill(const char* reason) {
     _exit(1);
 }
 
-// 1. Scan TracerPid in /proc/self/status via direct raw syscalls
-// Accurately handles whitespace/tabs and distinguishes read failures from an untraced process.
-static bool check_tracer_pid(bool* pOutError) {
-    int fd = raw_open(XOR("/proc/self/status").c_str(), O_RDONLY);
+// 1. Scan TracerPid in /proc/self/status and /proc/self/task/*/status via direct raw syscalls
+// Accurately handles whitespace/tabs, catches per-thread ptrace attachment, and distinguishes read failures.
+static bool check_tracer_pid_file(const char* path, bool* pOutError) {
+    int fd = raw_open(path, O_RDONLY);
     if (fd < 0) {
-        LOGW("Failed to open /proc/self/status: errno=%d", errno);
         if (pOutError) *pOutError = true;
         return false;
     }
@@ -180,7 +186,6 @@ static bool check_tracer_pid(bool* pOutError) {
     raw_close(fd);
 
     if (bytesRead <= 0) {
-        LOGW("Failed to read /proc/self/status: errno=%d", errno);
         if (pOutError) *pOutError = true;
         return false;
     }
@@ -193,10 +198,42 @@ static bool check_tracer_pid(bool* pOutError) {
         while (*pos == ' ' || *pos == '\t') pos++;
         int tracerPid = atoi(pos);
         if (tracerPid > 0) {
-            LOGW("Active TracerPid detected: %d", tracerPid);
+            LOGW("Active TracerPid detected in %s: %d", path, tracerPid);
             return true;
         }
     }
+    return false;
+}
+
+static bool check_tracer_pid(bool* pOutError) {
+    bool statusErr = false;
+    if (check_tracer_pid_file(XOR("/proc/self/status").c_str(), &statusErr)) {
+        return true;
+    }
+    if (statusErr) {
+        LOGW("Failed to read /proc/self/status: errno=%d", errno);
+        if (pOutError) *pOutError = true;
+    }
+
+    // Also inspect individual threads under /proc/self/task/<tid>/status for thread-scoped ptrace/gdb
+    DIR* taskDir = opendir(XOR("/proc/self/task").c_str());
+    if (taskDir != nullptr) {
+        struct dirent* entry;
+        std::string statusSuffix = XOR("/status");
+        std::string taskPrefix = XOR("/proc/self/task/");
+        while ((entry = readdir(taskDir)) != nullptr) {
+            if (entry->d_name[0] == '.') continue;
+            char tidStatusPath[256];
+            snprintf(tidStatusPath, sizeof(tidStatusPath), "%s%s%s",
+                     taskPrefix.c_str(), entry->d_name, statusSuffix.c_str());
+            if (check_tracer_pid_file(tidStatusPath, nullptr)) {
+                closedir(taskDir);
+                return true;
+            }
+        }
+        closedir(taskDir);
+    }
+
     return false;
 }
 
@@ -882,6 +919,19 @@ Java_com_ReactNativeSecurity_security_NativeSecuritySentinel_nativeHardKill(
         jclass /*clazz*/,
         jstring /*jReason*/) {
     execute_hard_kill("Hard kill requested by Security Sentinel");
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_ReactNativeSecurity_security_NativeSecuritySentinel_nativeDenyDebuggerAttachment(
+        JNIEnv* /*env*/,
+        jclass /*clazz*/) {
+    // Set PR_SET_DUMPABLE=0 to harden against non-root ptrace/gdb attachment and /proc/pid/mem access
+    // without interfering with ART signal handling.
+    int dumpableRes = prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+#ifdef PR_SET_PTRACER
+    prctl(PR_SET_PTRACER, 0, 0, 0, 0);
+#endif
+    return (dumpableRes == 0) ? JNI_TRUE : JNI_FALSE;
 }
 
 } // extern "C"

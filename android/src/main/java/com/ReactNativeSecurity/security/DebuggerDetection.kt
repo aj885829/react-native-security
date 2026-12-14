@@ -92,7 +92,7 @@ class DebuggerDetection(private val context: Context) {
         return 0
     }
 
-    private fun isDebuggableBuild(): Boolean {
+    fun isDebuggableBuild(): Boolean {
         return (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
     }
 }

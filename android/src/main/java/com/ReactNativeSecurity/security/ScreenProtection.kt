@@ -14,12 +14,16 @@ class ScreenProtection(private val context: Context) {
     private var displayListener: DisplayManager.DisplayListener? = null
     private var isMonitoring = false
 
+    @Volatile
+    private var isProtectionEnabled = false
+
     /**
      * Toggles FLAG_SECURE on current Activity window.
      * When active, screenshotting and screen recording produce a black screen,
      * and app thumbnail in task switcher is hidden.
      */
     fun setScreenProtection(activity: Activity?, enabled: Boolean): Boolean {
+        isProtectionEnabled = enabled
         if (activity == null) return false
 
         activity.runOnUiThread {
@@ -37,6 +41,15 @@ class ScreenProtection(private val context: Context) {
             }
         }
         return true
+    }
+
+    /**
+     * Re-applies FLAG_SECURE on Activity resume/recreation if protection was enabled.
+     */
+    fun reapplyIfEnabled(activity: Activity?) {
+        if (isProtectionEnabled && activity != null) {
+            setScreenProtection(activity, true)
+        }
     }
 
     private var screenshotCallback: Activity.ScreenCaptureCallback? = null

@@ -22,7 +22,23 @@ public class VpnDetection {
         var isVpn = false
         var activeInterface: String? = nil
 
+        var isProxy = false
+        var scopedTunnelKeys = Set<String>()
+        let proxySettings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any]
+
+        if let scoped = proxySettings?["__SCOPED__"] as? [String: Any] {
+            for key in scoped.keys {
+                let lower = key.lowercased()
+                if lower.contains("tap") || lower.contains("tun") || lower.contains("ppp") || lower.contains("ipsec") || lower.contains("wg") {
+                    scopedTunnelKeys.insert(lower)
+                    isVpn = true
+                    indicators.append("SCOPED_VPN_TUNNEL_\(lower)")
+                }
+            }
+        }
+
         // 1. Inspect network interface names via getifaddrs
+        // Note: iOS creates internal utun* interfaces for system services; only flag utun* when also active in __SCOPED__
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         if getifaddrs(&ifaddr) == 0 {
             var ptr = ifaddr
@@ -33,12 +49,13 @@ public class VpnDetection {
 
                 if isUp && isRunning {
                     let name = String(cString: ptr!.pointee.ifa_name).lowercased()
-                    if name.hasPrefix("tun") ||
-                        name.hasPrefix("utun") ||
+                    let isExplicitVpn = name.hasPrefix("tun") ||
                         name.hasPrefix("tap") ||
                         name.hasPrefix("ppp") ||
                         name.hasPrefix("ipsec") ||
-                        name.hasPrefix("wg") {
+                        name.hasPrefix("wg")
+                    let isScopedUtun = name.hasPrefix("utun") && scopedTunnelKeys.contains(name)
+                    if isExplicitVpn || isScopedUtun {
                         isVpn = true
                         activeInterface = name
                         indicators.append("VPN_INTERFACE_\(name)")
@@ -52,30 +69,18 @@ public class VpnDetection {
         }
 
         // 2. Inspect System Proxy Settings (Sanitized tokens, no private proxy URLs/hosts)
-        var isProxy = false
-        if let proxySettings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] {
-            if let scoped = proxySettings["__SCOPED__"] as? [String: Any] {
-                for key in scoped.keys {
-                    let lower = key.lowercased()
-                    if lower.contains("tap") || lower.contains("tun") || lower.contains("ppp") || lower.contains("ipsec") {
-                        isVpn = true
-                        indicators.append("SCOPED_VPN_TUNNEL")
-                        break
-                    }
-                }
-            }
-
-            if proxySettings[kCFNetworkProxiesHTTPProxy as String] != nil {
+        if let proxySettings = proxySettings {
+            if proxySettings["HTTPProxy"] != nil {
                 isProxy = true
                 indicators.append("HTTP_PROXY_ACTIVE")
             }
 
-            if proxySettings[kCFNetworkProxiesSOCKSProxy as String] != nil {
+            if proxySettings["SOCKSProxy"] != nil {
                 isProxy = true
                 indicators.append("SOCKS_PROXY_ACTIVE")
             }
 
-            if proxySettings[kCFNetworkProxiesAutoConfigURLString as String] != nil {
+            if proxySettings["ProxyAutoConfigURLString"] != nil {
                 isProxy = true
                 indicators.append("PAC_PROXY_CONFIG_ACTIVE")
             }

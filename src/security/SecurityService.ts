@@ -3,7 +3,7 @@
  * Unified entrypoint and coordinator for all security detections and mitigations.
  */
 
-import { NativeModules, Platform, BackHandler, Alert, Linking } from 'react-native';
+import { NativeModules, Platform, BackHandler, Alert, Linking, AppState } from 'react-native';
 import {
   SecurityConfigOptions,
   SecurityDetectionSummary,
@@ -15,7 +15,6 @@ import {
   FridaDetectionResult,
   EmulatorDetectionResult,
   DebuggerDetectionResult,
-  TapjackingResult,
   IntegrityCheckResult,
   ScreenProtectionResult,
   UsbDetectionResult,
@@ -37,12 +36,13 @@ import {
   THREAT_LEVEL_WEIGHT,
 } from './SecurityConfig';
 import { SecurityEvents, EventSubscription } from './SecurityEvents';
-import { SecurityReporter, ReportSink } from './SecurityReporter';
+import { SecurityReporter, ReportSink, ThreatTypeReportPayload, TelemetryReportPayload } from './SecurityReporter';
 
 const NativeSecurityModule = NativeModules.SecurityModule;
 
 export class SecurityService {
   private static instance: SecurityService;
+  private static readonly MAX_PINS_PER_DOMAIN = 3;
   private config: SecurityConfigOptions;
   private reporter: SecurityReporter;
   private periodicTimer: ReturnType<typeof setInterval> | null = null;
@@ -50,10 +50,249 @@ export class SecurityService {
   private isInitialized: boolean = false;
   private isScanning: boolean = false;
   private currentScanPromise: Promise<SecurityDetectionSummary> | null = null;
+  private isApiLocked: boolean = false;
+  private networkGuardInstalled: boolean = false;
+  private originalFetch: ((...args: any[]) => Promise<any>) | null = null;
+  private configuredSslDomains: Record<string, string[]> = {};
+  private sslPinCache: Map<string, { isValid: boolean; checkedAt: number }> = new Map();
+  private sslInFlightChecks: Map<string, Promise<SslPinningResult>> = new Map();
+  private static readonly SSL_CACHE_TTL_MS = 30000;
 
   private constructor() {
     this.config = { ...DEFAULT_SECURITY_CONFIG };
     this.reporter = new SecurityReporter(this.config.reporting);
+  }
+
+  private extractHost(rawUrl: string): string {
+    const match = (rawUrl || '').trim().match(/^https?:\/\/([^/:?#]+)/i);
+    return match ? match[1].toLowerCase() : '';
+  }
+
+  private isLocalDevMetroRequest(rawUrl: string): boolean {
+    if (!Boolean((globalThis as any).__DEV__)) return false;
+    const host = this.extractHost(rawUrl);
+    return host === 'localhost' || host === '127.0.0.1' || host === '10.0.2.2';
+  }
+
+  private isRequestAllowedWhileLocked(rawUrl: string): boolean {
+    const url = (rawUrl || '').trim();
+    if (!url) return false;
+    if (this.config.reporting.endpointUrl && url === this.config.reporting.endpointUrl) {
+      return true;
+    }
+    // Allow local Metro bundler / symbolicate requests only during __DEV__ development
+    return this.isLocalDevMetroRequest(url);
+  }
+
+  /**
+   * Registers an HTTPS-only telemetry endpoint at runtime (call from .ts/.tsx so Babel obfuscates it,
+   * keeping security.config.json free of URLs). Only this exact URL is permitted during API lockdown,
+   * and SSL pinning remains enforced on it.
+   */
+  public setTelemetryEndpoint(url: string): void {
+    const trimmed = (url || '').trim();
+    if (!trimmed.toLowerCase().startsWith('https://')) {
+      throw new Error('INVALID_TELEMETRY_URL: Telemetry endpoint must use HTTPS.');
+    }
+    this.config.reporting.endpointUrl = trimmed;
+    if (this.isApiLocked && NativeSecurityModule && typeof NativeSecurityModule.setNetworkBlocked === 'function') {
+      const telemetryHost = this.extractHost(trimmed) || null;
+      Promise.resolve(NativeSecurityModule.setNetworkBlocked(true, telemetryHost)).catch(() => { });
+    }
+  }
+
+  private getPinsForHost(hostname: string): string[] | null {
+    const host = (hostname || '').trim().replace(/\.+$/, '').toLowerCase();
+    if (!host) return null;
+    if (this.configuredSslDomains[host]) {
+      return this.configuredSslDomains[host];
+    }
+    for (const pattern of Object.keys(this.configuredSslDomains)) {
+      if (pattern.startsWith('*.')) {
+        const root = pattern.slice(2);
+        if (host.endsWith(`.${root}`) || host === root) {
+          return this.configuredSslDomains[pattern];
+        }
+      }
+    }
+    return null;
+  }
+
+  private async verifyPinForInterceptor(rawUrl: string): Promise<void> {
+    const url = (rawUrl || '').trim();
+    if (!url.toLowerCase().startsWith('https://')) return;
+    const host = this.extractHost(url);
+    if (!host) return;
+    if (this.isLocalDevMetroRequest(url)) return;
+
+    const pins = this.getPinsForHost(host);
+    if (!pins || pins.length === 0) return;
+
+    const cached = this.sslPinCache.get(host);
+    const now = Date.now();
+    if (cached && now - cached.checkedAt < SecurityService.SSL_CACHE_TTL_MS) {
+      if (!cached.isValid) {
+        throw new Error(`SSL_PINNING_BLOCKED: Certificate pinning failed for ${host}.`);
+      }
+      return;
+    }
+
+    let checkPromise = this.sslInFlightChecks.get(host);
+    if (!checkPromise) {
+      checkPromise = this.checkSslPinning(host, pins).finally(() => {
+        this.sslInFlightChecks.delete(host);
+      });
+      this.sslInFlightChecks.set(host, checkPromise);
+    }
+
+    const res = await checkPromise;
+    if (!res.isIndeterminate) {
+      this.sslPinCache.set(host, { isValid: res.isPinValid, checkedAt: Date.now() });
+    }
+
+    if (!res.isPinValid && !res.isIndeterminate) {
+      const threat: SecurityThreat = {
+        id: `ssl_pin_${Date.now()}`,
+        category: SecurityCheckCategory.SSL_PINNING,
+        name: 'SSL Pinning Verification Failed',
+        threatLevel: ThreatLevel.CRITICAL,
+        details: `Certificate mismatch on ${host}. Potential MITM proxy or untrusted CA detected.`,
+        indicators: res.indicators,
+        timestamp: Date.now(),
+      };
+      SecurityEvents.emitThreat(threat);
+      void this.reporter.reportThreat(threat);
+      if (this.config.actions.blockNetworkOnThreat !== false) {
+        void this.setApiLockdown(true);
+      }
+      throw new Error(`SSL_PINNING_BLOCKED: Certificate pinning failed for ${host}.`);
+    }
+  }
+
+  private installJsNetworkGuard(): void {
+    if (this.networkGuardInstalled) return;
+    this.networkGuardInstalled = true;
+
+    const service = this;
+
+    // 1. Guard global fetch()
+    const g: any = globalThis;
+    if (typeof g.fetch === 'function') {
+      this.originalFetch = g.fetch.bind(g);
+      g.fetch = async function (input: any, init?: any) {
+        const url = typeof input === 'string' ? input : input?.url || '';
+        if (service.isApiLocked && !service.isRequestAllowedWhileLocked(url)) {
+          throw new Error(
+            'SECURITY_POLICY_BLOCKED: API calls are disabled while security verification is active or blocked.'
+          );
+        }
+        await service.verifyPinForInterceptor(url);
+        return service.originalFetch!(input, init);
+      };
+    }
+
+    // 2. Guard global XMLHttpRequest (covers Axios & XHR clients on Android + iOS)
+    if (typeof g.XMLHttpRequest === 'function' && g.XMLHttpRequest.prototype) {
+      const XhrProto = g.XMLHttpRequest.prototype;
+      const origOpen = XhrProto.open;
+      const origSend = XhrProto.send;
+      const origAbort = XhrProto.abort;
+
+      if (typeof origOpen === 'function' && typeof origSend === 'function') {
+        XhrProto.open = function (_method: string, url: string) {
+          (this as any).__secShieldUrl = typeof url === 'string' ? url : String(url || '');
+          (this as any).__secShieldAborted = false;
+          return origOpen.apply(this, arguments);
+        };
+
+        if (typeof origAbort === 'function') {
+          XhrProto.abort = function () {
+            (this as any).__secShieldAborted = true;
+            return origAbort.apply(this, arguments);
+          };
+        }
+
+        const rejectXhr = (xhr: any, blockError: Error) => {
+          Promise.resolve().then(() => {
+            try {
+              if (typeof xhr.onerror === 'function') {
+                xhr.onerror(blockError);
+              } else if (typeof xhr.dispatchEvent === 'function') {
+                xhr.dispatchEvent({ type: 'error', error: blockError });
+              }
+              if (typeof xhr.onloadend === 'function') {
+                xhr.onloadend();
+              }
+            } catch (_) { }
+          });
+        };
+
+        XhrProto.send = function () {
+          const xhr = this;
+          const sendArgs = arguments;
+          const url = (xhr as any).__secShieldUrl || '';
+
+          if (service.isApiLocked && !service.isRequestAllowedWhileLocked(url)) {
+            rejectXhr(
+              xhr,
+              new Error(
+                'SECURITY_POLICY_BLOCKED: API calls are disabled while security verification is active or blocked.'
+              )
+            );
+            return;
+          }
+
+          const host = url.toLowerCase().startsWith('https://') ? service.extractHost(url) : '';
+          const pins = host && !service.isLocalDevMetroRequest(url) ? service.getPinsForHost(host) : null;
+          if (pins && pins.length > 0) {
+            const cached = service.sslPinCache.get(host);
+            if (cached && Date.now() - cached.checkedAt < SecurityService.SSL_CACHE_TTL_MS) {
+              if (!cached.isValid) {
+                rejectXhr(xhr, new Error(`SSL_PINNING_BLOCKED: Certificate pinning failed for ${host}.`));
+                return;
+              }
+              return origSend.apply(xhr, sendArgs);
+            }
+
+            service.verifyPinForInterceptor(url).then(
+              () => {
+                if ((xhr as any).__secShieldAborted) return;
+                origSend.apply(xhr, sendArgs);
+              },
+              (err) => {
+                if ((xhr as any).__secShieldAborted) return;
+                rejectXhr(xhr, err instanceof Error ? err : new Error(String(err)));
+              }
+            );
+            return;
+          }
+
+          return origSend.apply(xhr, sendArgs);
+        };
+      }
+    }
+  }
+
+  /**
+   * Controls whether outbound app API traffic (fetch, XHR/Axios, secureFetch, OkHttp) is quarantined.
+   */
+  public async setApiLockdown(blocked: boolean): Promise<void> {
+    this.isApiLocked = blocked;
+    if (blocked) {
+      this.installJsNetworkGuard();
+    }
+    const telemetryHost = this.config.reporting.endpointUrl
+      ? this.extractHost(this.config.reporting.endpointUrl)
+      : null;
+    if (NativeSecurityModule && typeof NativeSecurityModule.setNetworkBlocked === 'function') {
+      try {
+        await NativeSecurityModule.setNetworkBlocked(blocked, telemetryHost);
+      } catch (_) { }
+    }
+  }
+
+  public isNetworkBlocked(): boolean {
+    return this.isApiLocked;
   }
 
   public static getInstance(): SecurityService {
@@ -70,6 +309,13 @@ export class SecurityService {
     this.config = resolveSecurityConfig(customConfig);
     this.reporter.updateConfig(this.config.reporting);
 
+    // Fail-closed during initial boot scan: block outbound app APIs until security scan passes
+    if (this.config.actions.blockNetworkOnThreat !== false) {
+      await this.setApiLockdown(true);
+    } else {
+      await this.setApiLockdown(false);
+    }
+
     // Apply auto-actions
     const shouldEnableScreenProtection =
       this.config.enabledChecks.screenProtection !== false &&
@@ -77,10 +323,16 @@ export class SecurityService {
     await this.setScreenProtection(shouldEnableScreenProtection);
 
     if (Platform.OS === 'android') {
-      const shouldEnableTapjacking =
-        this.config.enabledChecks.tapjacking !== false &&
-        Boolean(this.config.actions.autoEnableTapjackingProtection);
-      await this.enableTapjackingProtection(shouldEnableTapjacking);
+      await this.enableTapjackingProtection(
+        Boolean(this.config.actions.autoEnableTapjackingProtection)
+      );
+    }
+
+    if (
+      this.config.enabledChecks.debugger !== false &&
+      Boolean(this.config.actions.autoBlockDebuggerAttachment)
+    ) {
+      await this.denyDebuggerAttachment();
     }
 
     // Apply SSL Pinning if configured
@@ -123,10 +375,50 @@ export class SecurityService {
     const rawResults: SecurityDetectionSummary['rawResults'] = {};
     const allFailedChecks: string[] = [];
 
+    const checkUsb = this.config.enabledChecks.usbDebugging;
+    const checkDevMode = this.config.enabledChecks.developerMode ?? true;
+    const checkWired = this.config.enabledChecks.restrictWiredConnection ?? false;
+    const shouldCheckUsb = Platform.OS === 'android' && (checkUsb || checkDevMode || checkWired);
+    const sslEntries =
+      this.config.enabledChecks.sslPinning && this.config.sslDomains
+        ? Object.entries(this.config.sslDomains)
+        : [];
+
+    // Execute all enabled checks in parallel so startup and foreground detection stay sub-second
+    const [
+      rootRes,
+      fridaRes,
+      emuRes,
+      debugRes,
+      integrityRes,
+      usbRes,
+      sslResults,
+      vpnRes,
+      remoteRes,
+      nativeRes,
+    ] = await Promise.all([
+      this.config.enabledChecks.rootJailbreak ? this.checkRootOrJailbreak() : Promise.resolve(null),
+      this.config.enabledChecks.frida ? this.checkFrida() : Promise.resolve(null),
+      this.config.enabledChecks.emulator ? this.checkEmulator() : Promise.resolve(null),
+      this.config.enabledChecks.debugger ? this.checkDebugger() : Promise.resolve(null),
+      this.config.enabledChecks.integrity ? this.checkIntegrity(this.config.integrity) : Promise.resolve(null),
+      shouldCheckUsb ? this.checkUsbDebugging() : Promise.resolve(null),
+      sslEntries.length > 0
+        ? Promise.all(
+          sslEntries.map(async ([domain, pins]) => ({
+            domain,
+            res: await this.checkSslPinning(domain, pins),
+          }))
+        )
+        : Promise.resolve([]),
+      this.config.enabledChecks.vpn ? this.checkVpn() : Promise.resolve(null),
+      this.config.enabledChecks.remoteAccess ? this.checkRemoteAccess() : Promise.resolve(null),
+      Platform.OS === 'android' ? this.checkNativeSecurity() : Promise.resolve(null),
+    ]);
+
     // 1. Root / Jailbreak check (Category 1: Device Compromise)
-    if (this.config.enabledChecks.rootJailbreak) {
+    if (rootRes) {
       checksExecuted.push(SecurityCheckCategory.ROOT_JAILBREAK);
-      const rootRes = await this.checkRootOrJailbreak();
       rawResults.rootJailbreak = rootRes;
       allFailedChecks.push(...rootRes.failedChecks);
       if (rootRes.isRootedOrJailbroken) {
@@ -143,9 +435,8 @@ export class SecurityService {
     }
 
     // 2. Frida & Dynamic Hooking check (Category 1: Device Compromise)
-    if (this.config.enabledChecks.frida) {
+    if (fridaRes) {
       checksExecuted.push(SecurityCheckCategory.FRIDA_HOOKING);
-      const fridaRes = await this.checkFrida();
       rawResults.frida = fridaRes;
       allFailedChecks.push(...fridaRes.failedChecks);
       if (fridaRes.isFridaDetected) {
@@ -162,9 +453,8 @@ export class SecurityService {
     }
 
     // 3. Emulator check (Category 2: Environment Risk)
-    if (this.config.enabledChecks.emulator) {
+    if (emuRes) {
       checksExecuted.push(SecurityCheckCategory.EMULATOR);
-      const emuRes = await this.checkEmulator();
       rawResults.emulator = emuRes;
       allFailedChecks.push(...emuRes.failedChecks);
       if (emuRes.isEmulator) {
@@ -183,9 +473,8 @@ export class SecurityService {
     }
 
     // 4. Debugger check (Category 1: Device Compromise)
-    if (this.config.enabledChecks.debugger) {
+    if (debugRes) {
       checksExecuted.push(SecurityCheckCategory.DEBUGGER);
-      const debugRes = await this.checkDebugger();
       rawResults.debugger = debugRes;
       allFailedChecks.push(...debugRes.failedChecks);
       if (debugRes.isDebuggerAttached) {
@@ -201,29 +490,9 @@ export class SecurityService {
       }
     }
 
-    // 5. Tapjacking protection check (Category 3: Runtime Interaction Risk - Android only)
-    if (Platform.OS === 'android' && this.config.enabledChecks.tapjacking) {
-      checksExecuted.push(SecurityCheckCategory.TAPJACKING);
-      const tapRes = await this.checkTapjacking();
-      rawResults.tapjacking = tapRes;
-      allFailedChecks.push(...tapRes.failedChecks);
-      if (tapRes.hasOverlayDetected) {
-        threats.push({
-          id: `tap_${Date.now()}`,
-          category: SecurityCheckCategory.TAPJACKING,
-          name: 'Screen Overlay / Tapjacking Threat',
-          threatLevel: ThreatLevel.HIGH,
-          details: 'An unauthorized overlay window is obscuring touch interactions.',
-          indicators: tapRes.indicators,
-          timestamp: Date.now(),
-        });
-      }
-    }
-
     // 6. Binary & Certificate Integrity check (Category 1: Device Compromise)
-    if (this.config.enabledChecks.integrity) {
+    if (integrityRes) {
       checksExecuted.push(SecurityCheckCategory.INTEGRITY);
-      const integrityRes = await this.checkIntegrity(this.config.integrity);
       rawResults.integrity = integrityRes;
       allFailedChecks.push(...integrityRes.failedChecks);
       if (!integrityRes.isValid) {
@@ -263,14 +532,10 @@ export class SecurityService {
     }
 
     // 7. USB Debugging & Developer Mode check (Category 3: Runtime Interaction Risk - Android only)
-    const checkUsb = this.config.enabledChecks.usbDebugging;
-    const checkDevMode = this.config.enabledChecks.developerMode ?? true;
-    const checkWired = this.config.enabledChecks.restrictWiredConnection ?? false;
-    if (Platform.OS === 'android' && (checkUsb || checkDevMode || checkWired)) {
+    if (usbRes) {
       if (checkDevMode) checksExecuted.push(SecurityCheckCategory.DEVELOPER_MODE);
       if (checkUsb || checkWired) checksExecuted.push(SecurityCheckCategory.USB_DEBUGGING);
 
-      const usbRes = await this.checkUsbDebugging();
       rawResults.usb = usbRes;
       allFailedChecks.push(...usbRes.failedChecks);
 
@@ -324,26 +589,29 @@ export class SecurityService {
         const wiredIndicators = usbRes.indicators.filter(
           (i) => (i.includes('USB') || i.includes('BATTERY')) && !i.includes('ADB')
         );
-        threats.push({
-          id: `wired_${Date.now()}`,
-          category: SecurityCheckCategory.USB_DEBUGGING,
-          name: 'Wired Connection Restricted',
-          threatLevel: ThreatLevel.MEDIUM,
-          details: 'A wired USB connection is active. Security policy restricts using this application while connected via cable.',
-          indicators: wiredIndicators.length > 0 ? wiredIndicators : ['USB_CABLE_CONNECTED'],
-          timestamp: Date.now(),
-        });
+        const alreadyReportedAdbOnly = checkUsb && usbRes.isUsbDebuggingEnabled && wiredIndicators.length === 0;
+        if (!alreadyReportedAdbOnly) {
+          threats.push({
+            id: `wired_${Date.now()}`,
+            category: SecurityCheckCategory.USB_DEBUGGING,
+            name: 'Wired Connection Restricted',
+            threatLevel: ThreatLevel.MEDIUM,
+            details:
+              'A non-charging USB data or peripheral connection is active. Only Charging-only mode is permitted.',
+            indicators: wiredIndicators.length > 0 ? wiredIndicators : ['USB_DATA_CONNECTION_ACTIVE'],
+            timestamp: Date.now(),
+          });
+        }
       }
     }
 
     // 8. SSL Pinning verification (Category 4: Network Risk)
-    if (this.config.enabledChecks.sslPinning && this.config.sslDomains) {
+    if (sslResults.length > 0) {
       checksExecuted.push(SecurityCheckCategory.SSL_PINNING);
-      for (const [domain, pins] of Object.entries(this.config.sslDomains)) {
-        const pinRes = await this.checkSslPinning(domain, pins);
+      for (const { domain, res: pinRes } of sslResults) {
         rawResults.sslPinning = pinRes;
         allFailedChecks.push(...pinRes.failedChecks);
-        if (!pinRes.isPinValid) {
+        if (!pinRes.isPinValid && !pinRes.isIndeterminate) {
           threats.push({
             id: `ssl_pin_${Date.now()}`,
             category: SecurityCheckCategory.SSL_PINNING,
@@ -358,9 +626,8 @@ export class SecurityService {
     }
 
     // 9. VPN & Proxy Tunnel detection (Category 4: Network Risk)
-    if (this.config.enabledChecks.vpn) {
+    if (vpnRes) {
       checksExecuted.push(SecurityCheckCategory.VPN_DETECTED);
-      const vpnRes = await this.checkVpn();
       rawResults.vpn = vpnRes;
       allFailedChecks.push(...vpnRes.failedChecks);
       if (vpnRes.isSecureConnectionBlocked) {
@@ -401,9 +668,8 @@ export class SecurityService {
     }
 
     // 10. Remote Screen Sharing & Remote Access App detection (Category 3: Runtime Interaction Risk)
-    if (this.config.enabledChecks.remoteAccess) {
+    if (remoteRes) {
       checksExecuted.push(SecurityCheckCategory.REMOTE_ACCESS);
-      const remoteRes = await this.checkRemoteAccess();
       rawResults.remoteAccess = remoteRes;
       allFailedChecks.push(...remoteRes.failedChecks);
       if (remoteRes.isRemoteAccessDetected) {
@@ -434,20 +700,43 @@ export class SecurityService {
     }
 
     // 11. Native Sentinel Deep Scan (Android only)
-    if (Platform.OS === 'android') {
-      const nativeRes = await this.checkNativeSecurity();
+    if (nativeRes) {
       rawResults.nativeSecurity = nativeRes;
       allFailedChecks.push(...nativeRes.failedChecks);
       if (nativeRes.isCompromised) {
-        threats.push({
-          id: `native_${Date.now()}`,
-          category: SecurityCheckCategory.ROOT_JAILBREAK,
-          name: 'Native Core Integrity Violation',
-          threatLevel: ThreatLevel.CRITICAL,
-          details: 'Direct kernel syscalls or native memory inspection detected root, frida, or debugger tampering.',
-          indicators: nativeRes.indicators,
-          timestamp: Date.now(),
-        });
+        // Avoid duplicate UI sheets when root/frida/debugger checks already surfaced the same native sentinel bits
+        const ROOT_MASK = 0x0020 | 0x0040 | 0x0080;
+        const FRIDA_MASK = 0x0004 | 0x0008 | 0x0010;
+        const DEBUG_MASK = 0x0001;
+        const mask = nativeRes.threatMask ?? 0;
+
+        const rootHandled = Boolean(rootRes?.isRootedOrJailbroken) && (mask & ROOT_MASK) !== 0;
+        const fridaHandled = Boolean(fridaRes?.isFridaDetected) && (mask & FRIDA_MASK) !== 0;
+        const debugHandled = Boolean(debugRes?.isDebuggerAttached) && (mask & DEBUG_MASK) !== 0;
+
+        const unhandledNativeBits =
+          mask & ~(
+            (rootHandled ? ROOT_MASK : 0) |
+            (fridaHandled ? FRIDA_MASK : 0) |
+            (debugHandled ? DEBUG_MASK : 0)
+          );
+
+        const hasUnhandledNativeCompromise =
+          mask === 0
+            ? !(rootRes?.isRootedOrJailbroken || fridaRes?.isFridaDetected || debugRes?.isDebuggerAttached)
+            : unhandledNativeBits !== 0;
+
+        if (hasUnhandledNativeCompromise) {
+          threats.push({
+            id: `native_${Date.now()}`,
+            category: SecurityCheckCategory.ROOT_JAILBREAK,
+            name: 'Native Core Integrity Violation',
+            threatLevel: ThreatLevel.CRITICAL,
+            details: 'Direct kernel syscalls or native memory inspection detected root, frida, or debugger tampering.',
+            indicators: nativeRes.indicators,
+            timestamp: Date.now(),
+          });
+        }
       }
       // Note: nativeRes scan failures are recorded in failedChecks and scanStatus, NOT classified as threats
     }
@@ -490,6 +779,13 @@ export class SecurityService {
 
     // Fail-safe: isSecure is true ONLY if zero threats detected and scan is not indeterminate
     const isSecure = threats.length === 0 && !isIndeterminate;
+
+    // Enforce or lift API network quarantine based on active threat presence
+    if (this.config.actions.blockNetworkOnThreat !== false) {
+      await this.setApiLockdown(threats.length > 0);
+    } else if (this.isApiLocked) {
+      await this.setApiLockdown(false);
+    }
 
     const summary: SecurityDetectionSummary = {
       timestamp: Date.now(),
@@ -667,10 +963,15 @@ export class SecurityService {
   }
 
   /**
-   * Prevents debuggers from attaching (iOS PT_DENY_ATTACH)
+   * Prevents debuggers from attaching (iOS PT_DENY_ATTACH, Android PR_SET_DUMPABLE=0 in release builds)
    */
   public async denyDebuggerAttachment(): Promise<boolean> {
-    if (!NativeSecurityModule || Platform.OS !== 'ios') {
+    if (!NativeSecurityModule) {
+      return false;
+    }
+
+    // Never block debugger attachment in Metro __DEV__ sessions
+    if (Boolean((globalThis as any).__DEV__)) {
       return false;
     }
 
@@ -799,56 +1100,6 @@ export class SecurityService {
   }
 
   /**
-   * Tapjacking overlay check (Android)
-   */
-  public async checkTapjacking(): Promise<TapjackingResult> {
-    if (Platform.OS !== 'android') {
-      return {
-        isCompromised: false,
-        hasOverlayDetected: false,
-        threatLevel: ThreatLevel.NONE,
-        indicators: [],
-        activeOverlays: [],
-        scanStatus: 'SUCCESS',
-        scanSuccessful: true,
-        failedChecks: [],
-        isIndeterminate: false,
-      };
-    }
-
-    if (!NativeSecurityModule) {
-      return {
-        isCompromised: false,
-        hasOverlayDetected: false,
-        threatLevel: ThreatLevel.NONE,
-        indicators: ['SECURITY_MODULE_UNAVAILABLE'],
-        activeOverlays: [],
-        scanStatus: 'FAILED',
-        scanSuccessful: false,
-        failedChecks: ['NATIVE_MODULE_UNAVAILABLE'],
-        isIndeterminate: true,
-      };
-    }
-
-    try {
-      return await NativeSecurityModule.checkTapjacking();
-    } catch (err) {
-      console.error('[SecurityService] Tapjacking check failed:', err);
-      return {
-        isCompromised: false,
-        hasOverlayDetected: false,
-        threatLevel: ThreatLevel.NONE,
-        indicators: [`NATIVE_CHECK_ERROR: ${err instanceof Error ? err.message : String(err)}`],
-        activeOverlays: [],
-        scanStatus: 'FAILED',
-        scanSuccessful: false,
-        failedChecks: ['TAPJACKING_CHECK_EXECUTION_FAILURE'],
-        isIndeterminate: true,
-      };
-    }
-  }
-
-  /**
    * USB Debugging Check (Android)
    */
   public async checkUsbDebugging(): Promise<UsbDetectionResult> {
@@ -955,10 +1206,63 @@ export class SecurityService {
     }
   }
 
+  private bytesToBase64(bytes: Uint8Array): string {
+    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    let out = '';
+    for (let i = 0; i < bytes.length; i += 3) {
+      const b0 = bytes[i];
+      const b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
+      const b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+      out += chars[b0 >> 2];
+      out += chars[((b0 & 3) << 4) | (b1 >> 4)];
+      out += i + 1 < bytes.length ? chars[((b1 & 15) << 2) | (b2 >> 6)] : '=';
+      out += i + 2 < bytes.length ? chars[b2 & 63] : '=';
+    }
+    return out;
+  }
+
+  private normalizePins(pins: string[]): string[] {
+    const seen = new Set<string>();
+    for (const raw of pins) {
+      let normalized = (raw || '').trim().replace(/^sha256\//i, '').replace(/\s+/g, '');
+      if (!normalized) continue;
+      const hexCandidate = normalized.replace(/[:-]/g, '');
+      if (/^[0-9a-fA-F]{64}$/.test(hexCandidate)) {
+        const bytes = new Uint8Array(32);
+        for (let i = 0; i < 32; i++) {
+          bytes[i] = parseInt(hexCandidate.slice(i * 2, i * 2 + 2), 16);
+        }
+        normalized = this.bytesToBase64(bytes);
+      }
+      if (normalized && !seen.has(normalized)) {
+        seen.add(normalized);
+      }
+    }
+    return Array.from(seen);
+  }
+
   /**
-   * Verifies SSL Pinning against a domain with expected SHA-256 SPKI pins
+   * Verifies SSL Pinning against a domain with expected SHA-256 SPKI pins (max 3 keys per domain)
    */
   public async checkSslPinning(hostname: string, pins: string[]): Promise<SslPinningResult> {
+    const uniquePins = this.normalizePins(pins);
+    if (uniquePins.length > SecurityService.MAX_PINS_PER_DOMAIN) {
+      return {
+        isCompromised: false,
+        isPinValid: false,
+        threatLevel: ThreatLevel.CRITICAL,
+        hostname,
+        serverPins: [],
+        indicators: [
+          `MAX_PINS_EXCEEDED: At most ${SecurityService.MAX_PINS_PER_DOMAIN} public key pins are allowed per domain.`,
+        ],
+        scanStatus: 'FAILED',
+        scanSuccessful: false,
+        failedChecks: ['MAX_PINS_EXCEEDED'],
+        isIndeterminate: true,
+      };
+    }
+
     if (!NativeSecurityModule) {
       return {
         isCompromised: false,
@@ -975,7 +1279,7 @@ export class SecurityService {
     }
 
     try {
-      return await NativeSecurityModule.checkSslPinning(hostname, pins);
+      return await NativeSecurityModule.checkSslPinning(hostname, uniquePins);
     } catch (err) {
       console.error('[SecurityService] SSL Pinning verification failed:', err);
       return {
@@ -995,14 +1299,38 @@ export class SecurityService {
 
   /**
    * Applies SSL Pinning to all network requests globally (fetch, XMLHttpRequest, Axios)
+   * Enforces at most 3 public key pins per domain.
    */
   public async setupSslPinning(domainPins: Record<string, string[]>): Promise<boolean> {
     if (!NativeSecurityModule) {
       return false;
     }
 
+    const validatedDomainPins: Record<string, string[]> = {};
+    for (const [domain, pins] of Object.entries(domainPins)) {
+      const cleanDomain = domain.trim().replace(/\.+$/, '').toLowerCase();
+      const uniquePins = this.normalizePins(pins);
+      if (uniquePins.length > SecurityService.MAX_PINS_PER_DOMAIN) {
+        console.error(
+          `[SecurityService] SSL Pinning setup rejected for "${domain}": at most ${SecurityService.MAX_PINS_PER_DOMAIN} public key pins are allowed per domain.`
+        );
+        return false;
+      }
+      if (cleanDomain && uniquePins.length > 0) {
+        validatedDomainPins[cleanDomain] = uniquePins;
+      }
+    }
+
+    if (Object.keys(validatedDomainPins).length === 0) {
+      return false;
+    }
+
+    this.configuredSslDomains = validatedDomainPins;
+    this.sslPinCache.clear();
+    this.installJsNetworkGuard();
+
     try {
-      return await NativeSecurityModule.setupSslPinning(domainPins);
+      return await NativeSecurityModule.setupSslPinning(validatedDomainPins);
     } catch (err) {
       console.error('[SecurityService] Failed to setup global SSL pinning:', err);
       return false;
@@ -1021,6 +1349,12 @@ export class SecurityService {
    *   On iOS or when native pinning is unavailable, throws an explicit SECURE_FETCH_UNAVAILABLE error.
    */
   public async secureFetch(url: string, options?: SecureFetchOptions): Promise<SecureFetchResponse> {
+    if (this.isApiLocked) {
+      throw new Error(
+        'SECURITY_POLICY_BLOCKED: Secure API requests are blocked while security verification is active or a threat is present.'
+      );
+    }
+
     const trimmedUrl = (url || '').trim();
     if (!trimmedUrl.toLowerCase().startsWith('https://')) {
       throw new Error(`Insecure URL: only HTTPS is permitted for secureFetch (${trimmedUrl})`);
@@ -1166,6 +1500,10 @@ export class SecurityService {
     this.stopPeriodicChecks();
     this.periodicTimer = setInterval(async () => {
       try {
+        const pauseInBg = this.config.actions.pauseChecksInBackground ?? true;
+        if (pauseInBg && AppState?.currentState && AppState.currentState !== 'active') {
+          return;
+        }
         await this.runAllChecks();
       } catch (err) {
         console.error('[SecurityService] Periodic security check error:', err);
@@ -1219,10 +1557,21 @@ export class SecurityService {
   }
 
   /**
-   * Adds custom telemetry destination
+   * Sets the current user context (e.g. mobileNumber after login) for threat reporting.
    */
-  public addReportSink(sink: ReportSink): void {
-    this.reporter.addSink(sink);
+  public setReportingUser(user: { mobileNumber?: string }): void {
+    this.reporter.setMobileNumber(user?.mobileNumber || '');
+  }
+
+  public getReportingUser(): { mobileNumber: string } {
+    return { mobileNumber: this.reporter.getMobileNumber() };
+  }
+
+  /**
+   * Adds custom telemetry destination and returns an unsubscribe function.
+   */
+  public addReportSink(sink: ReportSink): () => void {
+    return this.reporter.addSink(sink);
   }
 
   /**
@@ -1297,6 +1646,10 @@ export class SecurityService {
   public destroy(): void {
     this.clearThreatExitTimer();
     this.stopPeriodicChecks();
+    this.isApiLocked = false;
+    try {
+      NativeSecurityModule?.setNetworkBlocked?.(false, null);
+    } catch (_) { }
     SecurityEvents.cleanup();
   }
 }

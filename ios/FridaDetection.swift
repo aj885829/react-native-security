@@ -28,10 +28,11 @@ public class FridaDetection {
     private static let fridaPorts: [UInt16] = [27042, 27043]
 
     private static let fridaThreadNames = [
-        "gmain",
         "gum-js-loop",
-        "gdbus",
-        "pool-frida"
+        "pool-frida",
+        "frida-agent",
+        "frida-gadget",
+        "frida-worker"
     ]
 
     public static func checkFrida() -> FridaCheckResult {
@@ -111,9 +112,12 @@ public class FridaDetection {
             }
 
             if connectRes == 0 {
-                // Send D-Bus auth probe
-                let probe = "AUTH\r\n"
-                _ = probe.withCString { send(socketFd, $0, strlen($0), 0) }
+                // Send D-Bus auth probe (\0AUTH\r\n) and only classify confirmed D-Bus responses
+                var probeBytes: [UInt8] = [0x00]
+                probeBytes.append(contentsOf: Array("AUTH\r\n".utf8))
+                _ = probeBytes.withUnsafeBytes { buf in
+                    send(socketFd, buf.baseAddress, buf.count, 0)
+                }
 
                 var buffer = [CChar](repeating: 0, count: 64)
                 let bytesRead = recv(socketFd, &buffer, buffer.count - 1, 0)
@@ -121,11 +125,7 @@ public class FridaDetection {
                     let resp = String(cString: buffer)
                     if resp.contains("REJECT") || resp.contains("AGREE") || resp.contains("DBus") {
                         found.append("FRIDA_DBUS_SERVER_PORT_\(port)")
-                    } else {
-                        found.append("FRIDA_PORT_OPEN_\(port)")
                     }
-                } else {
-                    found.append("FRIDA_PORT_OPEN_\(port)")
                 }
             }
             close(socketFd)

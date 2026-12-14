@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.ProxyInfo
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import java.net.NetworkInterface
@@ -34,6 +35,12 @@ class VpnDetection(private val context: Context) {
         // Regex for virtual tunnel interfaces used by VPNs (OpenVPN, WireGuard, IPsec, PPTP, Shadowsocks)
         // Explicitly excludes 'p2p' (Wi-Fi Direct / Nearby Share / Quick Share) to prevent false positives
         private val VPN_INTERFACE_REGEX = Regex("^(tun|tap|ppp|ipsec|utun|wg)[0-9]*.*", RegexOption.IGNORE_CASE)
+
+        private const val PROBE_CACHE_TTL_MS = 15_000L
+        @Volatile private var lastProbeNetworkHandle: Long = -1L
+        @Volatile private var lastProbeTimeMs: Long = 0L
+        @Volatile private var lastProbeBlocked: Boolean = false
+        @Volatile private var lastProbeIndicator: String? = null
     }
 
     fun checkVpn(): VpnCheckResult {
@@ -133,10 +140,14 @@ class VpnDetection(private val context: Context) {
             Log.w(TAG, "ProxyInfo check encountered exception: ${e.message}", e)
         }
 
-        // 3b. Android Global Settings HTTP_PROXY check
+        // 3b. Android Global Settings HTTP_PROXY check (ignore cleared/residual ":0" or "null" values)
         try {
-            val globalProxy = Settings.Global.getString(context.contentResolver, Settings.Global.HTTP_PROXY)
-            if (!globalProxy.isNullOrEmpty()) {
+            val globalProxy = Settings.Global.getString(context.contentResolver, Settings.Global.HTTP_PROXY)?.trim()
+            if (!globalProxy.isNullOrBlank() &&
+                globalProxy != ":0" &&
+                !globalProxy.equals("null", ignoreCase = true) &&
+                !globalProxy.equals("none", ignoreCase = true)
+            ) {
                 isProxy = true
                 indicators.add("GLOBAL_SETTINGS_HTTP_PROXY")
                 Log.d(TAG, "Settings.Global.HTTP_PROXY detected")
@@ -234,37 +245,83 @@ class VpnDetection(private val context: Context) {
         }
 
         // 5. Active Secure Connection Integrity Probe (detects corporate firewall TLS interception / RST)
+        // Cached briefly per network handle and capped at 800ms so scans remain sub-second.
         try {
-            val probeUrl = java.net.URL("https://clients3.google.com/generate_204")
-            val conn = probeUrl.openConnection() as? javax.net.ssl.HttpsURLConnection
-            if (conn != null) {
-                conn.connectTimeout = 2500
-                conn.readTimeout = 2500
-                conn.instanceFollowRedirects = false
-                try {
-                    conn.connect()
-                    val certs = conn.serverCertificates
-                    if (certs.isNullOrEmpty()) {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val activeNet = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) cm?.activeNetwork else null
+            val activeCaps = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && activeNet != null) {
+                cm?.getNetworkCapabilities(activeNet)
+            } else null
+            val hasInternet = activeCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ?: true
+            val netHandle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && activeNet != null) {
+                activeNet.networkHandle
+            } else {
+                0L
+            }
+            val nowMs = SystemClock.elapsedRealtime()
+
+            if (hasInternet && !isCaptivePortal) {
+                if (netHandle == lastProbeNetworkHandle && (nowMs - lastProbeTimeMs) < PROBE_CACHE_TTL_MS) {
+                    if (lastProbeBlocked) {
                         isSecureConnectionBlocked = true
-                        indicators.add("SECURE_CONNECTION_BLOCKED: EMPTY_CERT_CHAIN")
+                        lastProbeIndicator?.let { indicators.add(it) }
                     }
-                } catch (sslEx: javax.net.ssl.SSLPeerUnverifiedException) {
-                    isSecureConnectionBlocked = true
-                    indicators.add("SECURE_CONNECTION_BLOCKED: TLS_MITM_INTERCEPTED")
-                    Log.w(TAG, "TLS handshake untrusted or MITM proxy: ${sslEx.message}")
-                } catch (sslEx: javax.net.ssl.SSLException) {
-                    isSecureConnectionBlocked = true
-                    indicators.add("SECURE_CONNECTION_BLOCKED: SSL_HANDSHAKE_FAILURE")
-                    Log.w(TAG, "SSL handshake failure: ${sslEx.message}")
-                } catch (sockEx: java.net.SocketException) {
-                    val msg = sockEx.message?.lowercase() ?: ""
-                    if (msg.contains("reset") || msg.contains("refused") || msg.contains("failed to connect")) {
+                } else {
+                    var blocked = false
+                    var blockedIndicator: String? = null
+                    var probeCompletedDeterministically = false
+                    val probeUrl = java.net.URL("https://clients3.google.com/generate_204")
+                    val conn = probeUrl.openConnection() as? javax.net.ssl.HttpsURLConnection
+                    if (conn != null) {
+                        conn.connectTimeout = 800
+                        conn.readTimeout = 800
+                        conn.instanceFollowRedirects = false
+                        try {
+                            conn.connect()
+                            val certs = conn.serverCertificates
+                            if (certs.isNullOrEmpty()) {
+                                blocked = true
+                                blockedIndicator = "SECURE_CONNECTION_BLOCKED: EMPTY_CERT_CHAIN"
+                            }
+                            probeCompletedDeterministically = true
+                        } catch (sslEx: javax.net.ssl.SSLPeerUnverifiedException) {
+                            blocked = true
+                            blockedIndicator = "SECURE_CONNECTION_BLOCKED: TLS_MITM_INTERCEPTED"
+                            probeCompletedDeterministically = true
+                            Log.w(TAG, "TLS handshake untrusted or MITM proxy: ${sslEx.message}")
+                        } catch (sslEx: javax.net.ssl.SSLException) {
+                            // Only treat genuine certificate/trust chain errors as untrusted Wi-Fi;
+                            // transient cellular handoff aborts/timeouts must NOT false-positive.
+                            if (isCertificateTrustFailure(sslEx)) {
+                                blocked = true
+                                blockedIndicator = "SECURE_CONNECTION_BLOCKED: SSL_CERTIFICATE_UNTRUSTED"
+                                probeCompletedDeterministically = true
+                                Log.w(TAG, "TLS certificate trust failure: ${sslEx.message}")
+                            } else {
+                                Log.d(TAG, "Transient SSL I/O interruption ignored: ${sslEx.message}")
+                            }
+                        } catch (sockEx: java.net.SocketException) {
+                            val msg = sockEx.message?.lowercase() ?: ""
+                            if (msg.contains("reset") || msg.contains("refused")) {
+                                blocked = true
+                                blockedIndicator = "SECURE_CONNECTION_BLOCKED: FIREWALL_RST"
+                                probeCompletedDeterministically = true
+                                Log.w(TAG, "Firewall connection reset: ${sockEx.message}")
+                            }
+                        } finally {
+                            try { conn.disconnect() } catch (_: Exception) {}
+                        }
+                    }
+                    if (probeCompletedDeterministically) {
+                        lastProbeNetworkHandle = netHandle
+                        lastProbeTimeMs = nowMs
+                        lastProbeBlocked = blocked
+                        lastProbeIndicator = blockedIndicator
+                    }
+                    if (blocked) {
                         isSecureConnectionBlocked = true
-                        indicators.add("SECURE_CONNECTION_BLOCKED: FIREWALL_RST")
-                        Log.w(TAG, "Firewall connection reset: ${sockEx.message}")
+                        blockedIndicator?.let { indicators.add(it) }
                     }
-                } finally {
-                    try { conn.disconnect() } catch (_: Exception) {}
                 }
             }
         } catch (_: Exception) {
@@ -295,5 +352,31 @@ class VpnDetection(private val context: Context) {
             isCaptivePortal = isCaptivePortal,
             isSecureConnectionBlocked = isSecureConnectionBlocked
         )
+    }
+
+    private fun isCertificateTrustFailure(throwable: Throwable): Boolean {
+        var current: Throwable? = throwable
+        var depth = 0
+        while (current != null && depth < 8) {
+            if (current is java.security.cert.CertificateException ||
+                current is java.security.cert.CertPathValidatorException ||
+                current is java.security.cert.CertPathBuilderException ||
+                current is javax.net.ssl.SSLPeerUnverifiedException
+            ) {
+                return true
+            }
+            val msg = current.message?.lowercase() ?: ""
+            if (msg.contains("trust anchor") ||
+                msg.contains("certpath") ||
+                msg.contains("certificate") ||
+                msg.contains("chain validation") ||
+                msg.contains("hostname")
+            ) {
+                return true
+            }
+            current = current.cause
+            depth++
+        }
+        return false
     }
 }
