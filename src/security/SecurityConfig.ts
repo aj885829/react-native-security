@@ -62,6 +62,10 @@ export const DEFAULT_SECURITY_CONFIG: SecurityConfigOptions = {
     includeDeviceMetadata: true,
     maxThreatQueueSize: 50,
   },
+  timeouts: {
+    sslPinningCheckMs: 8000,
+    networkCallMs: 5000,
+  },
 };
 
 /**
@@ -186,6 +190,10 @@ export function resolveSecurityConfig(
     reporting: {
       ...DEFAULT_SECURITY_CONFIG.reporting,
       ...(userConfig.reporting || {}),
+    },
+    timeouts: {
+      ...DEFAULT_SECURITY_CONFIG.timeouts,
+      ...(userConfig.timeouts || {}),
     },
   };
 }

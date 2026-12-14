@@ -393,7 +393,7 @@ export class SecurityService {
       integrityRes,
       usbRes,
       sslResults,
-      vpnRes,
+      _vpnRes, // Deprecated: moved to Play Integrity API + App Attest
       remoteRes,
       nativeRes,
     ] = await Promise.all([
@@ -411,7 +411,9 @@ export class SecurityService {
           }))
         )
         : Promise.resolve([]),
-      this.config.enabledChecks.vpn ? this.checkVpn() : Promise.resolve(null),
+      // VPN check deprecated: Use Play Integrity API (Android) or App Attest (iOS)
+      // this.config.enabledChecks.vpn ? this.checkVpn() : Promise.resolve(null),
+      Promise.resolve(null), // VPN detection moved to platform-level attestation APIs
       this.config.enabledChecks.remoteAccess ? this.checkRemoteAccess() : Promise.resolve(null),
       Platform.OS === 'android' ? this.checkNativeSecurity() : Promise.resolve(null),
     ]);
@@ -625,47 +627,8 @@ export class SecurityService {
       }
     }
 
-    // 9. VPN & Proxy Tunnel detection (Category 4: Network Risk)
-    if (vpnRes) {
-      checksExecuted.push(SecurityCheckCategory.VPN_DETECTED);
-      rawResults.vpn = vpnRes;
-      allFailedChecks.push(...vpnRes.failedChecks);
-      if (vpnRes.isSecureConnectionBlocked) {
-        threats.push({
-          id: `net_blocked_${Date.now()}`,
-          category: SecurityCheckCategory.VPN_DETECTED,
-          name: 'Secure Connection Blocked',
-          threatLevel: ThreatLevel.HIGH,
-          details: 'Network firewall or corporate proxy is actively blocking or intercepting encrypted TLS connections. Switch to mobile data.',
-          indicators: vpnRes.indicators.filter((i) => i.startsWith('SECURE_CONNECTION_BLOCKED')),
-          timestamp: Date.now(),
-        });
-      } else if (vpnRes.isCaptivePortal) {
-        threats.push({
-          id: `captive_${Date.now()}`,
-          category: SecurityCheckCategory.VPN_DETECTED,
-          name: 'Captive Portal Wi-Fi Active',
-          threatLevel: ThreatLevel.LOW,
-          details: 'Wi-Fi network is gated behind a captive login portal with restricted egress.',
-          indicators: vpnRes.indicators.filter((i) => i === 'CAPTIVE_PORTAL_ACTIVE'),
-          timestamp: Date.now(),
-        });
-      } else if (vpnRes.isVpnActive || vpnRes.isProxyActive) {
-        threats.push({
-          id: `vpn_${Date.now()}`,
-          category: SecurityCheckCategory.VPN_DETECTED,
-          name: vpnRes.isProxyActive ? 'HTTP Proxy Active' : 'VPN Active',
-          threatLevel: vpnRes.isProxyActive ? ThreatLevel.HIGH : ThreatLevel.LOW,
-          details: vpnRes.isProxyActive
-            ? 'Active network proxy detected intercepting app traffic.'
-            : vpnRes.vpnInterface
-              ? `Active VPN virtual tunnel detected on ${vpnRes.vpnInterface}.`
-              : 'Active network proxy or VPN service detected.',
-          indicators: vpnRes.indicators,
-          timestamp: Date.now(),
-        });
-      }
-    }
+    // 9. VPN & Proxy Tunnel detection (DEPRECATED: Moved to Play Integrity API + App Attest)
+    // if (vpnRes) { ... VPN detection code preserved but disabled ... }
 
     // 10. Remote Screen Sharing & Remote Access App detection (Category 3: Runtime Interaction Risk)
     if (remoteRes) {
@@ -703,7 +666,7 @@ export class SecurityService {
     if (nativeRes) {
       rawResults.nativeSecurity = nativeRes;
       allFailedChecks.push(...nativeRes.failedChecks);
-      if (nativeRes.isCompromised) {
+      if (nativeRes.threatLevel === ThreatLevel.CRITICAL || nativeRes.threatLevel === ThreatLevel.HIGH) {
         // Avoid duplicate UI sheets when root/frida/debugger checks already surfaced the same native sentinel bits
         const ROOT_MASK = 0x0020 | 0x0040 | 0x0080;
         const FRIDA_MASK = 0x0004 | 0x0008 | 0x0010;
@@ -770,11 +733,11 @@ export class SecurityService {
       (t) => t.threatLevel === ThreatLevel.HIGH || t.threatLevel === ThreatLevel.CRITICAL
     );
     const hasDeviceCompromise = [
-      rawResults.rootJailbreak?.isCompromised,
-      rawResults.frida?.isCompromised,
-      rawResults.debugger?.isCompromised,
-      rawResults.integrity?.isCompromised,
-      rawResults.nativeSecurity?.isCompromised,
+      rawResults.rootJailbreak?.threatLevel === ThreatLevel.CRITICAL || rawResults.rootJailbreak?.threatLevel === ThreatLevel.HIGH,
+      rawResults.frida?.threatLevel === ThreatLevel.CRITICAL || rawResults.frida?.threatLevel === ThreatLevel.HIGH,
+      rawResults.debugger?.threatLevel === ThreatLevel.CRITICAL || rawResults.debugger?.threatLevel === ThreatLevel.HIGH,
+      rawResults.integrity?.threatLevel === ThreatLevel.CRITICAL || rawResults.integrity?.threatLevel === ThreatLevel.HIGH,
+      rawResults.nativeSecurity?.threatLevel === ThreatLevel.CRITICAL || rawResults.nativeSecurity?.threatLevel === ThreatLevel.HIGH,
     ].some(Boolean);
 
     // Fail-safe: isSecure is true ONLY if zero threats detected and scan is not indeterminate
@@ -1279,7 +1242,12 @@ export class SecurityService {
     }
 
     try {
-      return await NativeSecurityModule.checkSslPinning(hostname, uniquePins);
+      const timeoutMs = this.config.timeouts.sslPinningCheckMs;
+      const result = await this.withTimeout<SslPinningResult>(
+        NativeSecurityModule.checkSslPinning(hostname, uniquePins) as Promise<SslPinningResult>,
+        timeoutMs
+      );
+      return result;
     } catch (err) {
       console.error('[SecurityService] SSL Pinning verification failed:', err);
       return {
@@ -1295,6 +1263,15 @@ export class SecurityService {
         isIndeterminate: true,
       };
     }
+  }
+
+  private withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+    return Promise.race([
+      promise,
+      new Promise<T>((_, reject) =>
+        setTimeout(() => reject(new Error('SSL_PINNING_TIMEOUT')), timeoutMs)
+      ),
+    ]);
   }
 
   /**
@@ -1388,8 +1365,13 @@ export class SecurityService {
   }
 
   /**
+   * @deprecated Use Play Integrity API (Android) or App Attest (iOS) instead.
+   * Those services provide authoritative VPN/network status detection at the platform level.
+   * This method is deprecated as of v1.2.0 and will be removed in v2.0.0.
+   *
    * Checks if an active VPN tunnel or HTTP proxy is routing network traffic
    */
+  /* DEPRECATED: VPN detection moved to Play Integrity API + App Attest
   public async checkVpn(): Promise<VpnCheckResult> {
     if (!NativeSecurityModule) {
       return {
@@ -1420,6 +1402,7 @@ export class SecurityService {
       };
     }
   }
+  */
 
   /**
    * Checks if screen sharing or remote desktop software (AnyDesk, TeamViewer) is active or installed

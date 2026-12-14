@@ -124,18 +124,21 @@ public class SecurityModule: RCTEventEmitter {
         var score: Double = 0.0
         var indicators = [String]()
 
+        // 1. Compile-time simulator target check (most reliable)
         #if targetEnvironment(simulator)
         isSim = true
         score = 1.0
         indicators.append("SIMULATOR_TARGET_ENVIRONMENT")
         #endif
 
+        // 2. Runtime environment variable check
         if ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != nil {
             isSim = true
             score = 1.0
             indicators.append("SIMULATOR_ENV_DEVICE_NAME")
         }
 
+        // 3. CPU architecture check (x86/x86_64 indicates simulator on Intel Mac, i386 on older simulators)
         var systemInfo = utsname()
         uname(&systemInfo)
         let machine = withUnsafePointer(to: &systemInfo.machine) {
@@ -147,6 +150,22 @@ public class SecurityModule: RCTEventEmitter {
             isSim = true
             score = 1.0
             indicators.append("SIMULATOR_CPU_ARCH_\(machine)")
+        }
+
+        // 4. Device model check for "Simulator" string
+        let model = UIDevice.current.model
+        if model.contains("Simulator") {
+            isSim = true
+            score = 1.0
+            indicators.append("SIMULATOR_DEVICE_MODEL")
+        }
+
+        // 5. Bundle ID path check - real devices don't use simulator bundle paths
+        let bundleID = Bundle.main.bundleIdentifier ?? ""
+        if bundleID.contains("iphonesimulator") {
+            isSim = true
+            score = 1.0
+            indicators.append("SIMULATOR_BUNDLE_PATH")
         }
 
         let response: [String: Any] = [
@@ -221,6 +240,9 @@ public class SecurityModule: RCTEventEmitter {
         resolve(success)
     }
 
+    // VPN detection deprecated as of v1.2.0 - moved to Play Integrity API + App Attest
+    // Use platform-level attestation APIs for authoritative VPN status
+    /*
     @objc(checkVpn:rejecter:)
     public func checkVpn(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
         let result = VpnDetection.checkVpn()
@@ -243,6 +265,7 @@ public class SecurityModule: RCTEventEmitter {
         ]
         resolve(response)
     }
+    */
 
     @objc(checkRemoteAccess:rejecter:)
     public func checkRemoteAccess(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {

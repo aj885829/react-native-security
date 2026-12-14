@@ -49,6 +49,7 @@ export interface NativeCheckResult {
   /**
    * Category 1: Device Compromise
    * Confirmed tampering of OS security boundaries (root binary, Frida memory injection, ptrace tracer, APK tampering).
+   * @deprecated Use `threatLevel` instead (more precise: CRITICAL, HIGH, MEDIUM, LOW, NONE). Removal planned for v2.0.
    */
   isCompromised: boolean;
 
@@ -309,6 +310,10 @@ export interface SecurityConfigOptions {
     apiKey?: string;
     includeDeviceMetadata: boolean;
     maxThreatQueueSize: number;
+  };
+  timeouts: {
+    sslPinningCheckMs: number;
+    networkCallMs: number;
   };
 }
 

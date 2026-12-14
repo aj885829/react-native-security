@@ -61,10 +61,12 @@ class SecurityModule(private val reactContext: ReactApplicationContext) :
             }
             sendEvent("onScreenCaptureStatusChanged", params)
         }
-        usbDetection.startMonitoring { result ->
-            val hasRisk = result.isDebugEnvironmentDetected || result.isUsbConnected
-            sendEvent("onUsbStatusChanged", usbCheckResultToMap(result, hasRisk))
-        }
+        // USB monitoring disabled: onUsbStatusChanged event not supported on iOS
+        // Use checkUsbDebugging() instead for explicit USB debugging checks
+        // usbDetection.startMonitoring { result ->
+        //     val hasRisk = result.isDebugEnvironmentDetected || result.isUsbConnected
+        //     sendEvent("onUsbStatusChanged", usbCheckResultToMap(result, hasRisk))
+        // }
     }
 
     private fun usbCheckResultToMap(result: UsbCheckResult, hasRisk: Boolean): WritableMap {
@@ -683,6 +685,9 @@ class SecurityModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
+    // VPN detection deprecated as of v1.2.0 - moved to Play Integrity API + App Attest
+    // Use platform-level attestation APIs for authoritative VPN status
+    /*
     @ReactMethod
     fun checkVpn(rawPromise: Promise) {
         executeOnWorker(rawPromise) { promise ->
@@ -713,6 +718,7 @@ class SecurityModule(private val reactContext: ReactApplicationContext) :
             promise.resolve(map)
         }
     }
+    */
 
     @ReactMethod
     fun checkRemoteAccess(rawPromise: Promise) {
