@@ -422,7 +422,7 @@ export class SecurityService {
     if (rootRes) {
       checksExecuted.push(SecurityCheckCategory.ROOT_JAILBREAK);
       rawResults.rootJailbreak = rootRes;
-      allFailedChecks.push(...rootRes.failedChecks);
+      allFailedChecks.push(...(rootRes.failedChecks || []));
       if (rootRes.isRootedOrJailbroken) {
         threats.push({
           id: `root_jb_${Date.now()}`,
@@ -440,7 +440,7 @@ export class SecurityService {
     if (fridaRes) {
       checksExecuted.push(SecurityCheckCategory.FRIDA_HOOKING);
       rawResults.frida = fridaRes;
-      allFailedChecks.push(...fridaRes.failedChecks);
+      allFailedChecks.push(...(fridaRes.failedChecks || []));
       if (fridaRes.isFridaDetected) {
         threats.push({
           id: `frida_${Date.now()}`,
@@ -458,7 +458,7 @@ export class SecurityService {
     if (emuRes) {
       checksExecuted.push(SecurityCheckCategory.EMULATOR);
       rawResults.emulator = emuRes;
-      allFailedChecks.push(...emuRes.failedChecks);
+      allFailedChecks.push(...(emuRes.failedChecks || []));
       if (emuRes.isEmulator) {
         threats.push({
           id: `emu_${Date.now()}`,
@@ -478,7 +478,7 @@ export class SecurityService {
     if (debugRes) {
       checksExecuted.push(SecurityCheckCategory.DEBUGGER);
       rawResults.debugger = debugRes;
-      allFailedChecks.push(...debugRes.failedChecks);
+      allFailedChecks.push(...(debugRes.failedChecks || []));
       if (debugRes.isDebuggerAttached) {
         threats.push({
           id: `debug_${Date.now()}`,
@@ -496,7 +496,7 @@ export class SecurityService {
     if (integrityRes) {
       checksExecuted.push(SecurityCheckCategory.INTEGRITY);
       rawResults.integrity = integrityRes;
-      allFailedChecks.push(...integrityRes.failedChecks);
+      allFailedChecks.push(...(integrityRes.failedChecks || []));
       if (!integrityRes.isValid) {
         const isCriticalTampering = integrityRes.violations.some(
           (v) =>
@@ -539,7 +539,7 @@ export class SecurityService {
       if (checkUsb || checkWired) checksExecuted.push(SecurityCheckCategory.USB_DEBUGGING);
 
       rawResults.usb = usbRes;
-      allFailedChecks.push(...usbRes.failedChecks);
+      allFailedChecks.push(...(usbRes.failedChecks || []));
 
       if (checkDevMode && usbRes.isDeveloperOptionsEnabled) {
         const devIndicators = usbRes.indicators.filter((i) => i.includes('DEVELOPER') || i.includes('DEV_OPTIONS'));
@@ -612,7 +612,7 @@ export class SecurityService {
       checksExecuted.push(SecurityCheckCategory.SSL_PINNING);
       for (const { domain, res: pinRes } of sslResults) {
         rawResults.sslPinning = pinRes;
-        allFailedChecks.push(...pinRes.failedChecks);
+        allFailedChecks.push(...(pinRes.failedChecks || []));
         if (!pinRes.isPinValid && !pinRes.isIndeterminate) {
           threats.push({
             id: `ssl_pin_${Date.now()}`,
@@ -634,7 +634,7 @@ export class SecurityService {
     if (remoteRes) {
       checksExecuted.push(SecurityCheckCategory.REMOTE_ACCESS);
       rawResults.remoteAccess = remoteRes;
-      allFailedChecks.push(...remoteRes.failedChecks);
+      allFailedChecks.push(...(remoteRes.failedChecks || []));
       if (remoteRes.isRemoteAccessDetected) {
         const isSmsForwarder = remoteRes.activePackages.some((pkg) =>
           pkg.includes('smsforward') || pkg.includes('forwarder') || pkg.includes('ssj')
@@ -665,7 +665,7 @@ export class SecurityService {
     // 11. Native Sentinel Deep Scan (Android only)
     if (nativeRes) {
       rawResults.nativeSecurity = nativeRes;
-      allFailedChecks.push(...nativeRes.failedChecks);
+      allFailedChecks.push(...(nativeRes.failedChecks || []));
       if (nativeRes.threatLevel === ThreatLevel.CRITICAL || nativeRes.threatLevel === ThreatLevel.HIGH) {
         // Avoid duplicate UI sheets when root/frida/debugger checks already surfaced the same native sentinel bits
         const ROOT_MASK = 0x0020 | 0x0040 | 0x0080;

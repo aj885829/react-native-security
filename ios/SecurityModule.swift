@@ -29,7 +29,8 @@ public class SecurityModule: RCTEventEmitter {
             "onScreenCaptureStatusChanged",
             "onSecurityThreatDetected",
             "onSecurityScanCompleted",
-            "onScreenshotAttempted"
+            "onScreenshotAttempted",
+            "onUsbStatusChanged"
         ]
     }
 

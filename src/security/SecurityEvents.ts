@@ -90,13 +90,15 @@ export class SecurityEventManager {
       );
       this.nativeSubscriptions.push(screenshotSub);
 
-      const usbSub = this.nativeEmitter.addListener(
-        SECURITY_EVENT_NAMES.USB_STATUS_CHANGED,
-        (payload: any) => {
-          this.emitUsbStatusChange(payload);
-        }
-      );
-      this.nativeSubscriptions.push(usbSub);
+      if (Platform.OS === 'android') {
+        const usbSub = this.nativeEmitter.addListener(
+          SECURITY_EVENT_NAMES.USB_STATUS_CHANGED,
+          (payload: any) => {
+            this.emitUsbStatusChange(payload);
+          }
+        );
+        this.nativeSubscriptions.push(usbSub);
+      }
     } catch (error) {
       console.error('[SecurityEvents] Failed to initialize NativeEventEmitter:', error);
     }

@@ -6,6 +6,7 @@ public class ScreenCaptureProtection {
     public static let shared = ScreenCaptureProtection()
 
     private var privacyView: UIVisualEffectView?
+    private var secureField: UITextField?
     private var isProtectionActive = false
     private var captureChangeCallback: ((Bool) -> Void)?
     private var screenshotCallback: (() -> Void)?
@@ -62,6 +63,7 @@ public class ScreenCaptureProtection {
     public func enableProtection() {
         isProtectionActive = true
         DispatchQueue.main.async {
+            self.applyScreenshotBlock()
             if self.isScreenCaptured() {
                 self.showPrivacyOverlay()
             }
@@ -71,6 +73,7 @@ public class ScreenCaptureProtection {
     public func disableProtection() {
         isProtectionActive = false
         DispatchQueue.main.async {
+            self.removeScreenshotBlock()
             self.hidePrivacyOverlay()
         }
     }
@@ -100,9 +103,47 @@ public class ScreenCaptureProtection {
     }
 
     @objc private func appDidBecomeActive() {
+        if isProtectionActive {
+            DispatchQueue.main.async {
+                self.applyScreenshotBlock()
+            }
+        }
         if !isScreenCaptured() {
             hidePrivacyOverlay()
         }
+    }
+
+    /**
+     * Prevents screenshots & screen recordings from capturing window contents on iOS
+     * by routing the keyWindow layer through a secure UITextField CALayer.
+     */
+    private func applyScreenshotBlock() {
+        guard secureField == nil, let window = getKeyWindow() else { return }
+        let field = UITextField()
+        field.isSecureTextEntry = true
+        field.isUserInteractionEnabled = false
+        field.backgroundColor = .clear
+
+        let view = UIView(frame: .zero)
+        view.isUserInteractionEnabled = false
+        field.leftView = view
+        field.leftViewMode = .always
+
+        window.addSubview(field)
+        window.layer.superlayer?.addSublayer(field.layer)
+        field.layer.sublayers?.last?.addSublayer(window.layer)
+
+        self.secureField = field
+    }
+
+    private func removeScreenshotBlock() {
+        guard let field = secureField else { return }
+        if let window = getKeyWindow(), let superlayer = field.layer.superlayer {
+            superlayer.addSublayer(window.layer)
+        }
+        field.layer.removeFromSuperlayer()
+        field.removeFromSuperview()
+        self.secureField = nil
     }
 
     private func showPrivacyOverlay() {
